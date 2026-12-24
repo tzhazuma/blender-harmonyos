@@ -100,10 +100,10 @@ def main():
     strong, weak = undefined_dynamic(a.nm, so)
     unresolved = sorted(s for s in strong if s not in defined)
     unresolved_weak = sorted(s for s in weak if s not in defined)
-    all_syms = run([a.nm, str(so)]).splitlines()
+    all_syms = run([a.nm, "-D", str(so)]).splitlines()
 
     print(f"so: {so} ({so.stat().st_size} bytes)")
-    print(f"exported+local symbols in .so: {len(all_syms)}")
+    print(f"dynamic symbols in .so: {len(all_syms)}")
     print("NEEDED libraries:")
     for lib in needed:
         if lib in resolved:

@@ -251,15 +251,34 @@ jobs:
           done
           python3 scripts/verify_elf.py "$SO" "$CXXSO" | tee "$DIST/elf-verification.txt"
 
-          echo "== Blender symbol counts in packaged libblender_harmony.so =="
-          "$NM" -C "$SO" | wc -l | tee "$DIST/symbol-stats.txt"
-          echo "BLI_: $("$NM" -C "$SO" | grep -c 'BLI_' || true)" | tee -a "$DIST/symbol-stats.txt"
-          echo "GHOST_: $("$NM" -C "$SO" | grep -c 'GHOST_' || true)" | tee -a "$DIST/symbol-stats.txt"
-          echo "delaunay_2d: $("$NM" -C "$SO" | grep -c 'delaunay_2d' || true)" | tee -a "$DIST/symbol-stats.txt"
-          echo "noise::perlin: $("$NM" -C "$SO" | grep -c 'noise::perlin' || true)" | tee -a "$DIST/symbol-stats.txt"
-          echo "convexhull: $("$NM" -C "$SO" | grep -c 'convexhull' || true)" | tee -a "$DIST/symbol-stats.txt"
+          echo "== Blender symbols in packaged libblender_harmony.so (dynamic symbol table; hvigor strips .symtab) =="
+          SYMS="$("$NM" -D -C "$SO")"
+          BLI_N=$(echo "$SYMS" | grep -c 'BLI_' || true)
+          GHOST_N=$(echo "$SYMS" | grep -c 'GHOST_' || true)
+          DEL_N=$(echo "$SYMS" | grep -c 'delaunay_2d' || true)
+          PER_N=$(echo "$SYMS" | grep -c 'noise::perlin' || true)
+          CONV_N=$(echo "$SYMS" | grep -c 'convexhull' || true)
+          {
+            echo "dynsym_lines: $(echo "$SYMS" | wc -l)"
+            echo "BLI_: $BLI_N"
+            echo "GHOST_: $GHOST_N"
+            echo "delaunay_2d: $DEL_N"
+            echo "noise::perlin: $PER_N"
+            echo "convexhull: $CONV_N"
+            echo "blender_total_BLI_plus_GHOST: $((BLI_N + GHOST_N))"
+          } | tee "$DIST/symbol-stats.txt"
           echo "== key Blender symbols =="
-          "$NM" -C "$SO" | grep -E "delaunay_2d_calc<double>|noise::perlin\(|BLI_convexhull_2d\(|GHOST_ContextEGL::initializeDrawingContext|GHOST_OHOS_surface_created|GHOST_SystemOHOS::GHOST_SystemOHOS|GHOST_WindowOHOS::GHOST_WindowOHOS" | tee "$DIST/blender-symbols.txt"
+          echo "$SYMS" | grep -E "delaunay_2d_calc<double>|noise::perlin\(|BLI_convexhull_2d\(|GHOST_ContextEGL::initializeDrawingContext|GHOST_OHOS_surface_created|GHOST_SystemOHOS::GHOST_SystemOHOS|GHOST_WindowOHOS::GHOST_WindowOHOS" | tee "$DIST/blender-symbols.txt"
+          test "$BLI_N" -ge 50
+          test "$GHOST_N" -ge 20
+          test "$DEL_N" -ge 1
+          test "$PER_N" -ge 1
+          test "$CONV_N" -ge 1
+          grep -q "delaunay_2d_calc<double>" "$DIST/blender-symbols.txt"
+          grep -q "BLI_convexhull_2d" "$DIST/blender-symbols.txt"
+          grep -q "noise::perlin" "$DIST/blender-symbols.txt"
+          grep -q "GHOST_ContextEGL::initializeDrawingContext" "$DIST/blender-symbols.txt"
+          grep -q "GHOST_OHOS_surface_created" "$DIST/blender-symbols.txt"
 
           echo "== DT_NEEDED + undefined symbol audit against packaged libs + OHOS sysroot stubs =="
           python3 scripts/verify_so_symbols.py \
