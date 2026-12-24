@@ -1,0 +1,256 @@
+name: Build Blender core + GHOST OHOS (aarch64-unknown-linux-ohos)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deps_tag:
+        description: "Release tag holding blender-ohos-musl-deps-v1.tar.xz (built by build-deps.yml)"
+        default: "ohos-deps-v1"
+        type: string
+      publish_core_release:
+        description: "Publish compiled core archives to release ohos-core-v1"
+        default: "true"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: blender-harmonyos-core
+  cancel-in-progress: false
+
+env:
+  TC_ROOT: ${{ github.workspace }}/.ohos-sdk
+  BLENDER_COMMIT: 2ca6aa7b2800179e5e80ceff261168b274265e7a
+  DEPS_TARBALL: blender-ohos-musl-deps-v1.tar.xz
+  CORE_RELEASE_TAG: ohos-core-v1
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore pruned OpenHarmony 5.0 native SDK
+        id: sdkcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-native-pruned-v1
+
+      - name: Download + prune OpenHarmony 5.0 native SDK
+        run: bash scripts/setup_ohos_sdk.sh
+        env:
+          TC_ROOT: ${{ env.TC_ROOT }}
+
+      - name: Save pruned OpenHarmony SDK
+        if: steps.sdkcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-native-pruned-v1
+
+      - name: Install host tools build dependencies and ccache
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ccache patch xz-utils \
+            libjpeg-dev libpng-dev zlib1g-dev libzstd-dev libfreetype-dev \
+            libbrotli-dev libfmt-dev libeigen3-dev libexpat1-dev
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: blender-ohos-ccache-v1-${{ github.sha }}
+          restore-keys: |
+            blender-ohos-ccache-v1-
+
+      - name: Fetch OHOS musl deps (release asset, or build from source as fallback)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPS_TAG: ${{ inputs.deps_tag }}
+          OHOS_NDK_ROOT: ${{ env.TC_ROOT }}/native
+          OHOS_DEPS_WORK: ${{ runner.temp }}/ohos-deps
+          OHOS_DEPS_PREFIX: ${{ runner.temp }}/ohos-deps/prefix
+          OHOS_DEPS_DIST: ${{ runner.temp }}/ohos-deps/dist
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/deps-dl" "$RUNNER_TEMP/ohos-deps"
+          ok=0
+          if gh release download "$DEPS_TAG" -R "$GITHUB_REPOSITORY" \
+              -p "$DEPS_TARBALL" -p SHA256SUMS.txt -D "$RUNNER_TEMP/deps-dl" --clobber; then
+            (cd "$RUNNER_TEMP/deps-dl" && sha256sum -c SHA256SUMS.txt) && ok=1 || ok=0
+          fi
+          if [ "$ok" = "1" ]; then
+            tar -xJf "$RUNNER_TEMP/deps-dl/$DEPS_TARBALL" -C "$RUNNER_TEMP/ohos-deps"
+          else
+            echo "deps release asset unavailable; cross-building dependencies from source"
+            JOBS=4 bash scripts/build_deps_ohos.sh
+          fi
+          test -d "$RUNNER_TEMP/ohos-deps/prefix/zlib"
+          test -f "$RUNNER_TEMP/ohos-deps/prefix/MANIFEST.tsv"
+
+      - name: Fetch Blender android branch at pinned commit
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/blender-src"
+          curl -fL --retry 5 --retry-delay 3 \
+            "https://codeload.github.com/blender/blender/tar.gz/${BLENDER_COMMIT}" \
+            -o "$RUNNER_TEMP/blender.tar.gz"
+          tar -xzf "$RUNNER_TEMP/blender.tar.gz" -C "$RUNNER_TEMP/blender-src" --strip-components=1
+          test -f "$RUNNER_TEMP/blender-src/CMakeLists.txt"
+          test -f "$RUNNER_TEMP/blender-src/intern/ghost/CMakeLists.txt"
+
+      - name: Apply GHOST OHOS patch
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/blender-src"
+          patch -p1 --forward < "$GITHUB_WORKSPACE/patches/blender-android-ohos-ghost.patch"
+          test -f intern/ghost/intern/GHOST_SystemOHOS.cc
+          test -f intern/ghost/intern/GHOST_WindowOHOS.cc
+
+      - name: Configure Blender for OHOS (Clang 15, musl sysroot, staged deps)
+        env:
+          OHOS_NDK_ROOT: ${{ env.TC_ROOT }}/native
+          CCACHE_DIR: /home/runner/.cache/ccache
+        run: |
+          set -euo pipefail
+          # Use the cached ccache directory inside the workspace cache path.
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          bash scripts/configure_blender_ohos.sh \
+            "$RUNNER_TEMP/blender-src" "$RUNNER_TEMP/blender-build" "$RUNNER_TEMP/ohos-deps/prefix" \
+            > "$RUNNER_TEMP/configure.log" 2>&1 || { tail -80 "$RUNNER_TEMP/configure.log"; exit 1; }
+          tail -25 "$RUNNER_TEMP/configure.log"
+          grep -q "OHOS: using Clang" "$RUNNER_TEMP/configure.log" || grep -q "OpenHarmony NDK" "$RUNNER_TEMP/configure.log" || true
+
+      - name: Build host codegen tools (makesdna, makesrna, datatoc, shader_tool, msgfmt)
+        env:
+          CCACHE_DIR: /home/runner/.cache/ccache
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/blender-build"
+          ninja -j 4 host_tools > "$RUNNER_TEMP/host-tools.log" 2>&1 || { tail -80 "$RUNNER_TEMP/host-tools.log"; exit 1; }
+          tail -5 "$RUNNER_TEMP/host-tools.log"
+
+      - name: Build bf_blenlib and bf_intern_ghost (OHOS GHOST backend)
+        env:
+          CCACHE_DIR: /home/runner/.cache/ccache
+          CCACHE_MAXSIZE: 2G
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/blender-build"
+          set +e
+          ninja -k 0 -j 4 bf_blenlib bf_intern_ghost > "$RUNNER_TEMP/core-build.log" 2>&1
+          rc=$?
+          set -e
+          grep -E "error:|FAILED:" "$RUNNER_TEMP/core-build.log" | head -60 || true
+          tail -12 "$RUNNER_TEMP/core-build.log"
+          echo "ninja_rc=$rc"
+          ls -la lib/libbf_blenlib.a lib/libbf_intern_ghost.a
+          exit "$rc"
+
+      - name: Compile GHOST OHOS NAPI glue (ArkUI XComponent bridge)
+        run: |
+          set -euo pipefail
+          NDK="$TC_ROOT/native"
+          "$NDK/llvm/bin/aarch64-unknown-linux-ohos-clang++" \
+            -std=c++20 -O2 -fno-lto -DOHOS_PLATFORM -D__OHOS__=1 -D__MUSL__=1 -D_LIBCPP_ENABLE_EXPERIMENTAL \
+            -I "$RUNNER_TEMP/blender-src/intern/ghost/intern" \
+            -c "$RUNNER_TEMP/blender-src/intern/ghost/intern/GHOST_OHOS_NAPI.cc" \
+            -o "$RUNNER_TEMP/blender-build/GHOST_OHOS_NAPI.o"
+
+      - name: Verify ELF64 AArch64 + collect build evidence
+        env:
+          OHOS_NDK_ROOT: ${{ env.TC_ROOT }}/native
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/blender-build"
+          OUT="$B/dist"
+          mkdir -p "$OUT"
+          READELF="$TC_ROOT/native/llvm/bin/llvm-readelf"
+          AR="$TC_ROOT/native/llvm/bin/llvm-ar"
+
+          python3 scripts/verify_elf.py --prefix "$B" \
+            --manifest "$OUT/elf-verification.tsv" \
+            "$B/lib/libbf_blenlib.a" "$B/lib/libbf_intern_ghost.a" "$B/lib/libbf_dna.a" "$B/GHOST_OHOS_NAPI.o" \
+            | tee "$OUT/elf-verification.txt"
+          ! grep -vq "^OK" "$OUT/elf-verification.txt"
+
+          {
+            echo "Blender commit: ${BLENDER_COMMIT}"
+            echo "OHOS NDK: $("$TC_ROOT/native/llvm/bin/aarch64-unknown-linux-ohos-clang" --version | head -1)"
+            echo "Host compiler: $(c++ --version | head -1)"
+            echo "CMake: $(cmake --version | head -1)"
+            echo "Date (UTC): $(date -u +%FT%TZ)"
+            echo
+            echo "== static libraries built =="
+            ls -la "$B"/lib/*.a
+            echo
+            echo "== object counts =="
+            echo "total .o: $(find "$B" -name '*.o' | wc -l)"
+            echo "bf_blenlib .o: $(find "$B/source/blender/blenlib" -name '*.o' | wc -l)"
+            echo "bf_intern_ghost .o: $(find "$B/intern/ghost" -name '*.o' | wc -l)"
+            echo
+            echo "== bf_intern_ghost archive members =="
+            "$AR" t "$B/lib/libbf_intern_ghost.a"
+            echo
+            echo "== bf_blenlib archive members (count + first 10) =="
+            "$AR" t "$B/lib/libbf_blenlib.a" | wc -l
+            "$AR" t "$B/lib/libbf_blenlib.a" | head -10
+            echo
+            echo "== ELF headers (llvm-readelf -h) =="
+            for f in "$B/lib/libbf_blenlib.a" "$B/lib/libbf_intern_ghost.a" "$B/lib/libbf_dna.a" "$B/GHOST_OHOS_NAPI.o"; do
+              echo "--- $f"
+              "$READELF" -h "$f" | grep -E "Class:|Machine:" | sort -u
+            done
+            echo
+            echo "== GHOST OHOS symbols =="
+            "$TC_ROOT/native/llvm/bin/llvm-nm" -C --defined-only "$B/lib/libbf_intern_ghost.a" \
+              | grep -E "GHOST_SystemOHOS::GHOST_SystemOHOS|GHOST_WindowOHOS::GHOST_WindowOHOS|GHOST_OHOS_surface_created|GHOST_OHOS_on_pointer|GHOST_ContextEGL::initializeDrawingContext" | head -20
+            echo
+            echo "== configure summary (OHOS-relevant) =="
+            grep -E "OHOS:|Found (JPEG|PNG|ZLIB|Zstd|Freetype|Brotli|sse2neon)|Found OpenEXR|Using pre-compiled" "$RUNNER_TEMP/configure.log" || true
+          } > "$OUT/build-summary.txt"
+          cat "$OUT/build-summary.txt"
+
+      - name: Package GHOST + blenlib objects
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/blender-build"
+          OUT="$B/dist"
+          mkdir -p "$OUT/ghost-objs" "$OUT/blenlib-objs"
+          cp "$B"/intern/ghost/CMakeFiles/bf_intern_ghost.dir/intern/*.o "$OUT/ghost-objs/"
+          cp "$B"/source/blender/blenlib/CMakeFiles/bf_blenlib.dir/intern/*.o "$OUT/blenlib-objs/"
+          tar -cJf "$OUT/blender-ohos-core-v1.tar.xz" -C "$B" \
+            lib/libbf_blenlib.a lib/libbf_intern_ghost.a lib/libbf_dna.a GHOST_OHOS_NAPI.o dist/elf-verification.txt dist/elf-verification.tsv dist/build-summary.txt
+          (cd "$OUT" && sha256sum blender-ohos-core-v1.tar.xz elf-verification.tsv build-summary.txt > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload core build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-ohos-core-libs
+          path: |
+            ${{ runner.temp }}/blender-build/dist/blender-ohos-core-v1.tar.xz
+            ${{ runner.temp }}/blender-build/dist/SHA256SUMS.txt
+            ${{ runner.temp }}/blender-build/dist/elf-verification.tsv
+            ${{ runner.temp }}/blender-build/dist/build-summary.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish core build release
+        if: inputs.publish_core_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/blender-build/dist"
+          if ! gh release view "$CORE_RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$CORE_RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              --title "Blender OHOS core libraries (bf_blenlib + GHOST OHOS, aarch64 musl)" \
+              --notes "Compiled with OpenHarmony 5.0 NDK Clang 15 for aarch64-unknown-linux-ohos from Blender android branch commit ${BLENDER_COMMIT} + patches/blender-android-ohos-ghost.patch. See docs/build-status.md. Verified ELF64 AArch64 via scripts/verify_elf.py. Built by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+          fi
+          gh release upload "$CORE_RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            "$OUT/blender-ohos-core-v1.tar.xz" "$OUT/SHA256SUMS.txt" "$OUT/elf-verification.tsv" "$OUT/build-summary.txt"
+          gh release view "$CORE_RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets:[.assets[]|{name,size,digest}]}'

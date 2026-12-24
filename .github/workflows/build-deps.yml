@@ -1,0 +1,103 @@
+name: Build OHOS musl dependencies
+
+on:
+  workflow_dispatch:
+    inputs:
+      deps_tag:
+        description: "Release tag that receives the deps archive"
+        default: "ohos-deps-v1"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: blender-harmonyos-deps
+  cancel-in-progress: false
+
+env:
+  TC_ROOT: ${{ github.workspace }}/.ohos-sdk
+  DEPS_VERSION: v1
+  DEPS_TARBALL: blender-ohos-musl-deps-v1.tar.xz
+
+jobs:
+  deps:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore pruned OpenHarmony 5.0 native SDK
+        id: sdkcache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-native-pruned-v1
+
+      - name: Download + prune OpenHarmony 5.0 native SDK
+        run: bash scripts/setup_ohos_sdk.sh
+        env:
+          TC_ROOT: ${{ env.TC_ROOT }}
+
+      - name: Save pruned OpenHarmony SDK
+        if: steps.sdkcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-native-pruned-v1
+
+      - name: Show toolchain versions
+        run: |
+          "$TC_ROOT/native/llvm/bin/aarch64-unknown-linux-ohos-clang" --version
+          cmake --version | head -1
+          ninja --version
+
+      - name: Cross-build Blender musl dependencies for aarch64-unknown-linux-ohos
+        env:
+          OHOS_NDK_ROOT: ${{ env.TC_ROOT }}/native
+          OHOS_DEPS_WORK: ${{ runner.temp }}/ohos-deps
+          OHOS_DEPS_PREFIX: ${{ runner.temp }}/ohos-deps/prefix
+          OHOS_DEPS_DIST: ${{ runner.temp }}/ohos-deps/dist
+          JOBS: ${{ runner.os == 'Linux' && '4' || '2' }}
+        run: |
+          set -euo pipefail
+          bash scripts/build_deps_ohos.sh
+          echo "== dist =="
+          ls -la "$OHOS_DEPS_DIST"
+          cat "$OHOS_DEPS_DIST/SHA256SUMS.txt"
+          echo "== ELF verification (must all be OK) =="
+          cat "$OHOS_DEPS_DIST/elf-verification.txt"
+          ! grep -vq "^OK" "$OHOS_DEPS_DIST/elf-verification.txt"
+
+      - name: Upload deps as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-ohos-musl-deps-${{ env.DEPS_VERSION }}
+          path: |
+            ${{ runner.temp }}/ohos-deps/dist/blender-ohos-musl-deps-v1.tar.xz
+            ${{ runner.temp }}/ohos-deps/dist/SHA256SUMS.txt
+            ${{ runner.temp }}/ohos-deps/dist/MANIFEST.tsv
+            ${{ runner.temp }}/ohos-deps/dist/elf-verification.txt
+            ${{ runner.temp }}/ohos-deps/dist/elf-verification.tsv
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish deps release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPS_TAG: ${{ inputs.deps_tag }}
+        run: |
+          set -euo pipefail
+          DIST="${{ runner.temp }}/ohos-deps/dist"
+          if ! gh release view "$DEPS_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$DEPS_TAG" -R "$GITHUB_REPOSITORY" \
+              --title "Blender OHOS musl dependencies (${DEPS_VERSION})" \
+              --notes "Cross-built foundational Blender 5.3 dependencies for OpenHarmony 5.0 aarch64 (aarch64-unknown-linux-ohos, musl libc, OHOS NDK Clang 15) using the pinned Blender android-branch versions. See MANIFEST.tsv and elf-verification.txt. Built by workflow run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}."
+          fi
+          gh release upload "$DEPS_TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            "$DIST/blender-ohos-musl-deps-v1.tar.xz" \
+            "$DIST/SHA256SUMS.txt" \
+            "$DIST/MANIFEST.tsv" \
+            "$DIST/elf-verification.txt" \
+            "$DIST/elf-verification.tsv"
+          gh release view "$DEPS_TAG" -R "$GITHUB_REPOSITORY" --json url,assets --jq '{url, assets:[.assets[]|{name,size,digest}]}'

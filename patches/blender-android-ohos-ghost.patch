@@ -1,0 +1,2433 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 20a1bf2f..61c112a2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -28,6 +28,13 @@ endif()
+ 
+ cmake_minimum_required(VERSION 3.21)
+ 
++# OpenHarmony (OHOS) cross-build support (aarch64-unknown-linux-ohos, musl libc).
++option(BLENDER_OHOS "Build Blender for OpenHarmony (OHOS / musl libc / aarch64)" OFF)
++mark_as_advanced(BLENDER_OHOS)
++if(BLENDER_OHOS OR CMAKE_SYSTEM_NAME STREQUAL "OHOS" OR CMAKE_SYSTEM_NAME STREQUAL "OpenHarmony")
++  set(OHOS TRUE)
++endif()
++
+ if(NOT EXECUTABLE_OUTPUT_PATH)
+   set(FIRST_RUN TRUE)
+ else()
+@@ -87,10 +94,16 @@ include(build_files/cmake/macros.cmake)
+ if(EXISTS ${CMAKE_SOURCE_DIR}/release/datafiles/startup.blend)
+   file(SIZE ${CMAKE_SOURCE_DIR}/release/datafiles/startup.blend startup_size)
+   if(${startup_size} LESS 1024)
++    if(OHOS)
++      # OHOS CI compile probe clones without LFS payloads; datafiles are
++      # fetched separately when packaging the final .hap.
++      message(STATUS "OHOS: startup.blend is an LFS pointer; skipping datafiles check")
++    else()
+     message(FATAL_ERROR
+       "Detected incomplete startup blend, likely due to missing Git LFS checkout.\n"
+       "Running \"make update\" or \"git lfs pull\" may resolve the issue."
+     )
++    endif()
+   endif()
+   unset(startup_size)
+ endif()
+@@ -116,13 +129,16 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+   endif()
+ elseif(CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_C_COMPILER_ID MATCHES "AppleClang")
+   # Only check regular clang version; Apple/Xcode clang uses a different versioning scheme
+-  if("${CMAKE_C_COMPILER_VERSION}" VERSION_LESS "17.0")
++  if(OHOS AND "${CMAKE_C_COMPILER_VERSION}" VERSION_LESS "17.0")
++    # OpenHarmony 5.0 NDK ships Clang 15; accept it for the OHOS port.
++    message(STATUS "OHOS: using Clang ${CMAKE_C_COMPILER_VERSION} (OpenHarmony NDK 5.0)")
++  elseif("${CMAKE_C_COMPILER_VERSION}" VERSION_LESS "17.0")
+     message(FATAL_ERROR
+       "The minimum supported version of CLANG is 17.0, found C compiler: "
+       "${CMAKE_C_COMPILER_VERSION}"
+     )
+   endif()
+-  if("${CMAKE_CXX_COMPILER_VERSION}" VERSION_LESS "17.0")
++  if(NOT OHOS AND "${CMAKE_CXX_COMPILER_VERSION}" VERSION_LESS "17.0")
+     message(FATAL_ERROR
+       "The minimum supported version of CLANG is 17.0, found C++ compiler: "
+       "${CMAKE_CXX_COMPILER_VERSION}"
+@@ -190,7 +206,7 @@ Build \"BlendThumb.dll\" helper for Windows explorer integration to support extr
+ thumbnails from `.blend` files."
+     ON
+   )
+-elseif(UNIX AND NOT (APPLE OR ANDROID))
++elseif(UNIX AND NOT (APPLE OR ANDROID OR OHOS))
+   option(WITH_BLENDER_THUMBNAILER "\
+ Build stand-alone \"blender-thumbnailer\" command-line thumbnail extraction utility, \
+ intended for use by file-managers to extract PNG images from `.blend` files."
+@@ -339,9 +355,15 @@ option(WITH_HARU "Enable features relying on Libharu (Grease Pencil PDF export)"
+ option(WITH_GHOST_DEBUG "Enable debugging output for the GHOST library" OFF)
+ mark_as_advanced(WITH_GHOST_DEBUG)
+ 
++option(WITH_GHOST_OHOS "Enable the native OpenHarmony (OHOS) GHOST window backend" OFF)
++mark_as_advanced(WITH_GHOST_OHOS)
+ if(ANDROID)
+   # Currently SDL is the only supported GHOST backend for Android, unconditionally enable.
+   set(WITH_GHOST_SDL ON)
++elseif(OHOS)
++  # OHOS uses its native XComponent + EGL GHOST backend.
++  set(WITH_GHOST_OHOS ON)
++  set(WITH_GHOST_SDL OFF)
+ else()
+   option(WITH_GHOST_SDL "\
+ Enable building Blender against SDL for windowing rather than the native APIs"
+@@ -350,7 +372,7 @@ Enable building Blender against SDL for windowing rather than the native APIs"
+   mark_as_advanced(WITH_GHOST_SDL)
+ endif()
+ 
+-if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID))
++if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID OR OHOS))
+   option(WITH_GHOST_X11 "Enable building Blender against X11 for windowing" ON)
+   mark_as_advanced(WITH_GHOST_X11)
+ 
+@@ -481,7 +503,7 @@ option(WITH_MATERIALX "Enable MaterialX Support" ON)
+ 
+ # Hydra render engine.
+ # Not supported on Android due to the lack of USD graphics backend (see build_environment/cmake/usd.cmake).
+-if(NOT ANDROID)
++if(NOT (ANDROID OR OHOS))
+   option(WITH_HYDRA "Enable Hydra render engine" ON)
+ else()
+   set(WITH_HYDRA OFF)
+@@ -516,7 +538,7 @@ else()
+ endif()
+ if(NOT WIN32)
+   set(_option_default ON)
+-  if(APPLE OR ANDROID)
++  if(APPLE OR ANDROID OR OHOS)
+     set(_option_default OFF)
+   endif()
+   option(WITH_JACK "Enable JACK Support (http://www.jackaudio.org)" ${_option_default})
+@@ -525,7 +547,7 @@ if(NOT WIN32)
+ else()
+   set(WITH_JACK OFF)
+ endif()
+-if(UNIX AND NOT (APPLE OR ANDROID))
++if(UNIX AND NOT (APPLE OR ANDROID OR OHOS))
+   option(WITH_PULSEAUDIO "Enable PulseAudio for audio support on Linux" ON)
+   option(WITH_PULSEAUDIO_DYNLOAD "Enable runtime dynamic PulseAudio libraries loading" OFF)
+   option(WITH_PIPEWIRE "Enable PipeWire for audio support on Linux" ON)
+@@ -591,7 +613,7 @@ else()
+   set(WITH_INPUT_IME OFF)
+ endif()
+ 
+-if(NOT ANDROID)
++if(NOT (ANDROID OR OHOS))
+   option(WITH_INPUT_NDOF "Enable NDOF input devices (SpaceNavigator and friends)" ON)
+ else()
+   set(WITH_INPUT_NDOF OFF)
+@@ -599,7 +621,7 @@ endif()
+ 
+ # On Windows, Android and for the Blender application on macOS, portable install
+ # is the only supported installation type, so there is no option.
+-if(UNIX AND (NOT (APPLE OR ANDROID) OR WITH_PYTHON_MODULE))
++if(UNIX AND (NOT (APPLE OR ANDROID OR OHOS) OR WITH_PYTHON_MODULE))
+   option(WITH_INSTALL_PORTABLE "\
+ Install redistributable runtime, otherwise install into CMAKE_INSTALL_PREFIX"
+     ON
+@@ -827,7 +849,7 @@ Enable multi-threading. TBB is also required for features such as Cycles, OpenVD
+ # TBB malloc is only supported:
+ # - On MS-Windows.
+ # - On Unix/Linux.
+-if((WIN32 AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64") OR (UNIX AND NOT (APPLE OR ANDROID)))
++if((WIN32 AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64") OR (UNIX AND NOT (APPLE OR ANDROID OR OHOS)))
+   option(WITH_TBB_MALLOC_PROXY "Enable the TBB malloc replacement" ON)
+ endif()
+ 
+@@ -875,7 +897,7 @@ option(WITH_UI_TESTS "\
+ Enable user-interface tests (Experimental)"
+   OFF
+ )
+-if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID))
++if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID OR OHOS))
+   # Headless is preferable as opening windows on the developers computer
+   # prevents the system being used while tests run. It's also unreliable,
+   # where tiling compositors ignore the window size causing some tests to fail.
+@@ -957,7 +979,7 @@ mark_as_advanced(TEST_SYSTEM_PYTHON_EXE)
+ 
+ 
+ # Documentation
+-if(UNIX AND NOT (APPLE OR ANDROID))
++if(UNIX AND NOT (APPLE OR ANDROID OR OHOS))
+   option(WITH_DOC_MANPAGE "Create a manual page (Unix manpage)" OFF)
+ endif()
+ 
+@@ -1415,7 +1437,7 @@ if(WITH_INSTALL_PORTABLE)
+   endif()
+ endif()
+ 
+-if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID))
++if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID OR OHOS))
+   set_and_warn_incompatible(WITH_HEADLESS WITH_GHOST_WAYLAND OFF)
+   set_and_warn_incompatible(WITH_HEADLESS WITH_GHOST_X11 OFF)
+   # Only the WAYLAND back-end currently reads desktop settings over DBUS.
+@@ -1613,7 +1635,7 @@ endif()
+ # - WIN32
+ # - APPLE
+ 
+-if((UNIX AND NOT APPLE) OR ANDROID)
++if((UNIX AND NOT APPLE) OR ANDROID OR OHOS)
+   include(build_files/cmake/platform/platform_unix.cmake)
+ elseif(WIN32)
+   include(build_files/cmake/platform/platform_win32.cmake)
+@@ -2560,7 +2582,10 @@ if(CMAKE_CROSSCOMPILING)
+   unset(_host_library_paths)
+ 
+   # Override the Python executable for cross-compilation, fetching it from the host pre-compiled library directory.
+-  if("${CMAKE_HOST_SYSTEM_NAME}" STREQUAL "Windows")
++  if(OHOS)
++    # OHOS cross builds do not use Blender's precompiled host libraries; use the host python3.
++    find_program(PYTHON_EXECUTABLE NAMES python3 python REQUIRED)
++  elseif("${CMAKE_HOST_SYSTEM_NAME}" STREQUAL "Windows")
+     file(GLOB PYTHON_EXECUTABLE "${HOST_LIBDIR}/python/*/bin/python.exe")
+   else()
+     file(GLOB PYTHON_EXECUTABLE "${HOST_LIBDIR}/python/bin/python3.*")
+@@ -2702,7 +2727,10 @@ if(FIRST_RUN)
+   info_cfg_text("GHOST Options:")
+   info_cfg_option(WITH_GHOST_DEBUG)
+   info_cfg_option(WITH_GHOST_SDL)
+-  if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID))
++  if(OHOS)
++    info_cfg_option(WITH_GHOST_OHOS)
++  endif()
++  if(UNIX AND NOT (APPLE OR HAIKU OR ANDROID OR OHOS))
+     info_cfg_option(WITH_GHOST_X11)
+     info_cfg_option(WITH_GHOST_WAYLAND)
+     if(WITH_GHOST_X11)
+diff --git a/build_files/cmake/host_tools.cmake b/build_files/cmake/host_tools.cmake
+index 68a47091..8fed04dc 100644
+--- a/build_files/cmake/host_tools.cmake
++++ b/build_files/cmake/host_tools.cmake
+@@ -66,6 +66,7 @@ if(CMAKE_CROSSCOMPILING)
+     CMAKE_GENERATOR "${CMAKE_GENERATOR}"
+     CMAKE_ARGS
+       -DCMAKE_BUILD_TYPE=Release
++      -DBLENDER_OHOS=${BLENDER_OHOS}
+       ${_host_tools_forwarded_args}
+ 
+     # Ensure the target is always checked for incremental compilation / tool rebuild on file changes.
+diff --git a/build_files/cmake/platform/dependency_targets.cmake b/build_files/cmake/platform/dependency_targets.cmake
+index 7713b05e..ab842f01 100644
+--- a/build_files/cmake/platform/dependency_targets.cmake
++++ b/build_files/cmake/platform/dependency_targets.cmake
+@@ -90,6 +90,9 @@ endif()
+ # -----------------------------------------------------------------------------
+ # Configure OpenColorIO
+ 
++if(OHOS AND NOT TARGET OpenColorIO::OpenColorIO)
++  add_library(OpenColorIO::OpenColorIO INTERFACE IMPORTED)
++endif()
+ add_library(bf::dependencies::opencolorio ALIAS OpenColorIO::OpenColorIO)
+ 
+ # -----------------------------------------------------------------------------
+@@ -140,8 +143,15 @@ target_link_libraries(bf_deps_png INTERFACE ${PNG_LIBRARIES})
+ # -----------------------------------------------------------------------------
+ # Configure OpenImageIO
+ 
++if(OHOS AND NOT TARGET OpenImageIO::OpenImageIO)
++  add_library(OpenImageIO::OpenImageIO INTERFACE IMPORTED)
++endif()
+ add_library(bf::dependencies::openimageio ALIAS OpenImageIO::OpenImageIO)
+-get_target_property(OPENIMAGEIO_TOOL OpenImageIO::oiiotool LOCATION)
++if(OHOS)
++  set(OPENIMAGEIO_TOOL "")
++else()
++  get_target_property(OPENIMAGEIO_TOOL OpenImageIO::oiiotool LOCATION)
++endif()
+ 
+ # -----------------------------------------------------------------------------
+ # Configure USD
+@@ -182,6 +192,9 @@ endif()
+ # -----------------------------------------------------------------------------
+ # Configure OpenEXR
+ 
++if(OHOS AND NOT TARGET OpenEXR::OpenEXR)
++  add_library(OpenEXR::OpenEXR INTERFACE IMPORTED)
++endif()
+ add_library(bf::dependencies::openexr ALIAS OpenEXR::OpenEXR)
+ 
+ # -----------------------------------------------------------------------------
+diff --git a/build_files/cmake/platform/platform_unix.cmake b/build_files/cmake/platform/platform_unix.cmake
+index 3bf6c2da..86ace2fe 100644
+--- a/build_files/cmake/platform/platform_unix.cmake
++++ b/build_files/cmake/platform/platform_unix.cmake
+@@ -108,9 +108,9 @@ if(DEFINED LIBDIR)
+   # not need to be ever discovered for the Blender linking.
+   list(REMOVE_ITEM LIB_SUBDIRS ${LIBDIR}/dpcpp)
+ 
+-  if(ANDROID)
+-    # The Android CMake toolchain sets the CMAKE_FIND_ROOT_PATH to the NDK root and
+-    # the ROOT_PATH_MODE_PACKAGE to ONLY, prepend LIBDIR to allow it to find the
++  if(ANDROID OR OHOS)
++    # The Android/OHOS CMake toolchain sets the CMAKE_FIND_ROOT_PATH to the NDK/sysroot
++    # and ROOT_PATH_MODE_PACKAGE to ONLY, prepend LIBDIR to allow it to find the
+     # pre-compiled libraries.
+     list(PREPEND CMAKE_FIND_ROOT_PATH ${LIBDIR})
+   endif()
+@@ -136,6 +136,17 @@ if(DEFINED LIBDIR)
+   set(absl_ROOT ${LIBDIR}/abseil)
+   set(Ceres_ROOT ${LIBDIR}/ceres)
+   set(Eigen3_ROOT ${LIBDIR}/eigen)
++  if(OHOS)
++    # OHOS precompiled dependency roots (staged by scripts/build_deps_ohos.sh).
++    set(Eigen3_DIR ${LIBDIR}/eigen/share/eigen3/cmake)
++    set(ZSTD_ROOT_DIR ${LIBDIR}/zstd)
++    set(BROTLI_ROOT_DIR ${LIBDIR}/brotli)
++    set(SSE2NEON_ROOT_DIR ${LIBDIR}/sse2neon)
++    set(JPEG_ROOT ${LIBDIR}/jpeg)
++    set(PNG_ROOT ${LIBDIR}/png)
++    set(ZLIB_ROOT ${LIBDIR}/zlib)
++    set(FREETYPE_ROOT ${LIBDIR}/freetype)
++  endif()
+   set(meshoptimizer_ROOT ${LIBDIR}/meshoptimizer)
+   set(draco_ROOT ${LIBDIR}/draco)
+ endif()
+@@ -166,7 +177,12 @@ find_package_wrapper(JPEG REQUIRED)
+ find_package_wrapper(PNG REQUIRED)
+ find_package_wrapper(ZLIB REQUIRED)
+ find_package_wrapper(Zstd REQUIRED)
+-find_package_wrapper(Epoxy REQUIRED)
++if(OHOS)
++  # OHOS GHOST uses native EGL/GLES; epoxy is not required.
++  find_package_wrapper(Epoxy)
++else()
++  find_package_wrapper(Epoxy REQUIRED)
++endif()
+ find_package_wrapper(fmt REQUIRED)
+ if(DEFINED fmt_DIR)
+   # Hide the fmt_DIR from the standard user settings to be consistent with our
+@@ -304,7 +320,16 @@ else()
+   find_program(PYTHON_EXECUTABLE "python3")
+ endif()
+ 
+-find_package_wrapper(OpenEXR REQUIRED)
++if(OHOS)
++  # The OHOS staging prefix carries OpenEXR/Imath when built; defer a hard
++  # requirement until the full dependency set for OHOS is available.
++  find_package_wrapper(OpenEXR)
++  if(NOT OpenEXR_FOUND)
++    set(WITH_OPENEXR OFF)
++  endif()
++else()
++  find_package_wrapper(OpenEXR REQUIRED)
++endif()
+ 
+ if(DEFINED OpenEXR_DIR)
+   mark_as_advanced(OpenEXR_DIR)
+@@ -500,13 +525,24 @@ if(WITH_IMAGE_WEBP)
+   set_and_warn_library_found("WebP" WEBP_FOUND WITH_IMAGE_WEBP)
+ endif()
+ 
+-find_package_wrapper(OpenImageIO REQUIRED)
++if(OHOS)
++  # OpenImageIO/OpenColorIO are not cross-built for musl yet. Placeholder
++  # INTERFACE targets are created in dependency_targets.cmake so core targets
++  # (blenlib, GHOST, ...) can configure and compile.
++  set(OpenImageIO_FOUND FALSE)
++else()
++  find_package_wrapper(OpenImageIO REQUIRED)
++endif()
+ if(DEFINED OpenImageIO_DIR)
+   mark_as_advanced(OpenImageIO_DIR)
+ endif()
+ add_bundled_libraries(openimageio/lib)
+ 
+-find_package_wrapper(OpenColorIO 2.3.0 REQUIRED)
++if(OHOS)
++  set(OpenColorIO_FOUND FALSE)
++else()
++  find_package_wrapper(OpenColorIO 2.3.0 REQUIRED)
++endif()
+ if(DEFINED OpenColorIO_DIR)
+   mark_as_advanced(OpenColorIO_DIR)
+ endif()
+diff --git a/intern/ghost/CMakeLists.txt b/intern/ghost/CMakeLists.txt
+index 143e918d..59ff9c75 100644
+--- a/intern/ghost/CMakeLists.txt
++++ b/intern/ghost/CMakeLists.txt
+@@ -76,9 +76,17 @@ if(WITH_INPUT_IME)
+ endif()
+ 
+ if(WITH_OPENGL_BACKEND)
+-  list(APPEND LIB
+-    PRIVATE bf::dependencies::epoxy
+-  )
++  if(OHOS)
++    # OHOS links against the NDK EGL/GLESv3 stub libraries directly.
++    list(APPEND LIB
++      PRIVATE EGL
++      PRIVATE GLESv3
++    )
++  else()
++    list(APPEND LIB
++      PRIVATE bf::dependencies::epoxy
++    )
++  endif()
+   add_definitions(-DWITH_OPENGL_BACKEND)
+ endif()
+ 
+@@ -159,6 +167,34 @@ elseif(WITH_GHOST_SDL)
+   list(APPEND LIB
+     bf::dependencies::optional::sdl
+   )
++elseif(OHOS)
++  # Native OpenHarmony backend: ArkUI XComponent OHNativeWindow + EGL/GLES.
++  list(APPEND SRC
++    intern/GHOST_SystemOHOS.cc
++    intern/GHOST_WindowOHOS.cc
++    intern/GHOST_OHOS_bridge.cc
++
++    intern/GHOST_SystemOHOS.hh
++    intern/GHOST_WindowOHOS.hh
++    intern/GHOST_OHOS_bridge.h
++  )
++  add_definitions(-DWITH_GHOST_OHOS)
++
++  if(CMAKE_SYSROOT)
++    set(_ohos_sysroot "${CMAKE_SYSROOT}")
++  else()
++    set(_ohos_sysroot "$ENV{OHOS_NDK_ROOT}/sysroot")
++  endif()
++  list(APPEND INC_SYS
++    "${_ohos_sysroot}/usr/include"
++  )
++  list(APPEND LIB
++    PRIVATE native_window
++    PRIVATE ace_ndk.z
++    PRIVATE hilog_ndk.z
++  )
++  unset(_ohos_sysroot)
++
+ elseif(APPLE AND NOT WITH_GHOST_X11)
+   list(APPEND SRC
+     intern/GHOST_SystemCocoa.mm
+diff --git a/intern/ghost/intern/GHOST_Context.cc b/intern/ghost/intern/GHOST_Context.cc
+index 9913f0b3..c90100f6 100644
+--- a/intern/ghost/intern/GHOST_Context.cc
++++ b/intern/ghost/intern/GHOST_Context.cc
+@@ -22,7 +22,11 @@
+ #endif
+ 
+ #ifdef WITH_OPENGL_BACKEND
+-#  include <epoxy/gl.h>
++#  ifdef __OHOS__
++#    include <GLES3/gl3.h>
++#  else
++#    include <epoxy/gl.h>
++#  endif
+ #endif
+ 
+ #include <cstdio>
+diff --git a/intern/ghost/intern/GHOST_ContextEGL.cc b/intern/ghost/intern/GHOST_ContextEGL.cc
+index ee0c1415..bd989ade 100644
+--- a/intern/ghost/intern/GHOST_ContextEGL.cc
++++ b/intern/ghost/intern/GHOST_ContextEGL.cc
+@@ -10,6 +10,36 @@
+ 
+ #include "GHOST_ContextEGL.hh"
+ 
++#ifdef __OHOS__
++/* Minimal EGL version/extension helpers replacing the epoxy queries. */
++static int ohos_egl_version(EGLDisplay dpy)
++{
++  EGLint major = 0, minor = 0;
++  if (dpy == EGL_NO_DISPLAY) {
++    const char *ver = eglQueryString(EGL_NO_DISPLAY, EGL_VERSION);
++    if (ver && sscanf(ver, "%d.%d", &major, &minor) == 2) {
++      return major * 10 + minor;
++    }
++    return 0;
++  }
++  if (!eglInitialize(dpy, &major, &minor)) {
++    return 0;
++  }
++  return major * 10 + minor;
++}
++
++static bool ohos_egl_has_extension(EGLDisplay dpy, const char *name)
++{
++  const char *ext = eglQueryString(dpy, EGL_EXTENSIONS);
++  if (!ext) {
++    ext = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
++  }
++  return ext && strstr(ext, name) != nullptr;
++}
++#  define epoxy_egl_version(dpy) ohos_egl_version(dpy)
++#  define epoxy_has_egl_extension(dpy, name) ohos_egl_has_extension((dpy), (name))
++#endif
++
+ #include <set>
+ #include <sstream>
+ #include <vector>
+@@ -349,7 +379,15 @@ GHOST_TSuccess GHOST_ContextEGL::initializeDrawingContext()
+   EGLint egl_major = 0, egl_minor = 0;
+ 
+   if (!EGL_CHK((display_ = ::eglGetDisplay(native_display_)) != EGL_NO_DISPLAY)) {
+-    goto error;
++#ifdef __OHOS__
++    /* OpenHarmony EGL displays are created through the OHOS platform extension. */
++    display_ = ::eglGetPlatformDisplay(EGL_PLATFORM_OHOS_KHR,
++                                       EGL_DEFAULT_DISPLAY,
++                                       nullptr);
++#endif
++    if (display_ == EGL_NO_DISPLAY) {
++      goto error;
++    }
+   }
+ 
+   {
+@@ -375,8 +413,14 @@ GHOST_TSuccess GHOST_ContextEGL::initializeDrawingContext()
+         goto error;
+       }
+ 
++#ifdef __OHOS__
++      /* OHOS EGL headers only declare the EGL 1.5 core entry point. */
++      display_ = eglGetPlatformDisplay(
++          EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
++#else
+       display_ = eglGetPlatformDisplayEXT(
+           EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
++#endif
+ 
+       const EGLBoolean headless_result = ::eglInitialize(display_, &egl_major, &egl_minor);
+       const EGLint init_headless_error = (headless_result) ? 0 : eglGetError();
+diff --git a/intern/ghost/intern/GHOST_ContextEGL.hh b/intern/ghost/intern/GHOST_ContextEGL.hh
+index a26cd492..89085bf2 100644
+--- a/intern/ghost/intern/GHOST_ContextEGL.hh
++++ b/intern/ghost/intern/GHOST_ContextEGL.hh
+@@ -15,8 +15,15 @@
+ #include "GHOST_Context.hh"
+ #include "GHOST_System.hh"
+ 
+-#include <epoxy/egl.h>
+-#include <epoxy/gl.h>
++#ifdef __OHOS__
++/* OHOS NDK provides EGL and GLES headers directly; no epoxy is needed. */
++#  include <EGL/egl.h>
++#  include <EGL/eglext.h>
++#  include <GLES3/gl3.h>
++#else
++#  include <epoxy/egl.h>
++#  include <epoxy/gl.h>
++#endif
+ 
+ #ifndef GHOST_OPENGL_EGL_CONTEXT_FLAGS
+ #  define GHOST_OPENGL_EGL_CONTEXT_FLAGS 0
+diff --git a/intern/ghost/intern/GHOST_ISystem.cc b/intern/ghost/intern/GHOST_ISystem.cc
+index 14c65299..75032c3d 100644
+--- a/intern/ghost/intern/GHOST_ISystem.cc
++++ b/intern/ghost/intern/GHOST_ISystem.cc
+@@ -24,6 +24,8 @@
+ #  include "GHOST_SystemWayland.hh"
+ #elif defined(WITH_GHOST_SDL)
+ #  include "GHOST_SystemSDL.hh"
++#elif defined(WITH_GHOST_OHOS)
++#  include "GHOST_SystemOHOS.hh"
+ #elif defined(WIN32)
+ #  include "GHOST_SystemWin32.hh"
+ #elif defined(__APPLE__)
+@@ -139,6 +141,10 @@ GHOST_TSuccess GHOST_ISystem::createSystem(bool verbose, [[maybe_unused]] bool b
+     else {
+       system_ = nullptr;
+     }
++#elif defined(WITH_GHOST_OHOS)
++    backends_attempted.push_back({"OHOS"});
++    CLOG_INFO(&LOG, "Create OHOS system");
++    system_ = new GHOST_SystemOHOS();
+ #elif defined(WITH_GHOST_SDL)
+     backends_attempted.push_back({"SDL"});
+     try {
+diff --git a/intern/ghost/intern/GHOST_OHOS_NAPI.cc b/intern/ghost/intern/GHOST_OHOS_NAPI.cc
+new file mode 100755
+index 00000000..dba7a9e7
+--- /dev/null
++++ b/intern/ghost/intern/GHOST_OHOS_NAPI.cc
+@@ -0,0 +1,226 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup GHOST
++ *
++ * OpenHarmony NAPI glue for the GHOST OHOS backend (ArkUI XComponent).
++ *
++ * ArkTS registers a `XComponent({ id: 'blender', type: 'surface', libraryname: 'ghost_ohos' })`.
++ * When the XComponent loads, ArkUI passes its `OH_NativeXComponent` through the NAPI exports
++ * object (`__NATIVE_XCOMPONENT_OBJ__`). This module registers the surface lifecycle, touch,
++ * mouse and key callbacks and forwards them into the C bridge (`GHOST_OHOS_bridge.h`), which
++ * `GHOST_SystemOHOS` drains on Blender's main thread.
++ *
++ * This translation unit is intentionally not part of `bf_intern_ghost`: it is compiled into a
++ * small `libghost_ohos.so` NAPI module (linked against `libace_napi.z.so`,
++ * `libace_ndk.z.so`, `libnative_window.so` and `libblender.so` for the GHOST_OHOS_* symbols).
++ * See `docs/ghost-ohos-architecture.md` for the full hand-off diagram.
++ */
++
++#include "GHOST_OHOS_bridge.h"
++
++#include <ace/xcomponent/native_interface_xcomponent.h>
++#include <napi/native_api.h>
++#include <native_window/external_window.h>
++
++#include <cstdint>
++
++namespace {
++
++OH_NativeXComponent *g_component = nullptr;
++
++int32_t map_touch_type(OH_NativeXComponent_TouchEventType type)
++{
++  switch (type) {
++    case OH_NATIVEXCOMPONENT_DOWN:
++      return GHOST_OHOS_POINTER_DOWN;
++    case OH_NATIVEXCOMPONENT_UP:
++      return GHOST_OHOS_POINTER_UP;
++    case OH_NATIVEXCOMPONENT_MOVE:
++      return GHOST_OHOS_POINTER_MOVE;
++    case OH_NATIVEXCOMPONENT_CANCEL:
++      return GHOST_OHOS_POINTER_CANCEL;
++    default:
++      return GHOST_OHOS_POINTER_MOVE;
++  }
++}
++
++void OnSurfaceCreatedCB(OH_NativeXComponent *component, void *window)
++{
++  uint64_t width = 0;
++  uint64_t height = 0;
++  OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
++  /* `window` is an `OHNativeWindow*` owned by ArkUI; valid until OnSurfaceDestroyed. */
++  GHOST_OHOS_surface_created(window, int32_t(width), int32_t(height));
++  GHOST_OHOS_request_redraw(0);
++}
++
++void OnSurfaceChangedCB(OH_NativeXComponent *component, void *window)
++{
++  uint64_t width = 0;
++  uint64_t height = 0;
++  OH_NativeXComponent_GetXComponentSize(component, window, &width, &height);
++  GHOST_OHOS_surface_changed(int32_t(width), int32_t(height));
++  GHOST_OHOS_request_redraw(0);
++}
++
++void OnSurfaceDestroyedCB(OH_NativeXComponent * /*component*/, void * /*window*/)
++{
++  GHOST_OHOS_surface_destroyed();
++}
++
++void DispatchTouchEventCB(OH_NativeXComponent *component, void *window)
++{
++  OH_NativeXComponent_TouchEvent event = {};
++  if (OH_NativeXComponent_GetTouchEvent(component, window, &event) !=
++      OH_NATIVEXCOMPONENT_RESULT_SUCCESS)
++  {
++    return;
++  }
++  const uint64_t ts = event.timeStamp > 0 ? uint64_t(event.timeStamp) : 0;
++  GHOST_OHOS_on_pointer(map_touch_type(event.type),
++                        event.x,
++                        event.y,
++                        GHOST_OHOS_BUTTON_LEFT,
++                        event.force,
++                        ts);
++}
++
++void DispatchMouseEventCB(OH_NativeXComponent *component, void *window)
++{
++  OH_NativeXComponent_MouseEvent event = {};
++  if (OH_NativeXComponent_GetMouseEvent(component, const_cast<const void *>(window), &event) !=
++      OH_NATIVEXCOMPONENT_RESULT_SUCCESS)
++  {
++    return;
++  }
++  int action = GHOST_OHOS_POINTER_MOVE;
++  switch (event.action) {
++    case OH_NATIVEXCOMPONENT_MOUSE_PRESS:
++      action = GHOST_OHOS_POINTER_DOWN;
++      break;
++    case OH_NATIVEXCOMPONENT_MOUSE_RELEASE:
++      action = GHOST_OHOS_POINTER_UP;
++      break;
++    case OH_NATIVEXCOMPONENT_MOUSE_MOVE:
++      action = GHOST_OHOS_POINTER_MOVE;
++      break;
++    default:
++      break;
++  }
++  int button = GHOST_OHOS_BUTTON_LEFT;
++  if (event.button == OH_NATIVEXCOMPONENT_RIGHT_BUTTON) {
++    button = GHOST_OHOS_BUTTON_RIGHT;
++  }
++  else if (event.button == OH_NATIVEXCOMPONENT_MIDDLE_BUTTON) {
++    button = GHOST_OHOS_BUTTON_MIDDLE;
++  }
++  const uint64_t ts = event.timestamp > 0 ? uint64_t(event.timestamp) : 0;
++  GHOST_OHOS_on_pointer(action, event.x, event.y, button, 1.0f, ts);
++}
++
++void DispatchKeyEventCB(OH_NativeXComponent *component, void * /*window*/)
++{
++  OH_NativeXComponent_KeyEvent *event = nullptr;
++  if (OH_NativeXComponent_GetKeyEvent(component, &event) != OH_NATIVEXCOMPONENT_RESULT_SUCCESS ||
++      event == nullptr)
++  {
++    return;
++  }
++  OH_NativeXComponent_KeyAction action = OH_NATIVEXCOMPONENT_KEY_ACTION_UNKNOWN;
++  OH_NativeXComponent_KeyCode code = KEY_UNKNOWN;
++  int64_t ts = 0;
++  OH_NativeXComponent_GetKeyEventAction(event, &action);
++  OH_NativeXComponent_GetKeyEventCode(event, &code);
++  OH_NativeXComponent_GetKeyEventTimestamp(event, &ts);
++  GHOST_OHOS_on_key(action == OH_NATIVEXCOMPONENT_KEY_ACTION_UP ? GHOST_OHOS_KEY_UP :
++                                                                   GHOST_OHOS_KEY_DOWN,
++                    int32_t(code),
++                    0,
++                    nullptr,
++                    ts > 0 ? uint64_t(ts) : 0);
++}
++
++void DispatchHoverEventCB(OH_NativeXComponent * /*component*/, bool /*isHover*/)
++{
++  /* Hover is reported through mouse move events by ArkUI. */
++}
++
++/* Optional NAPI exports for ArkTS -> native control. */
++napi_value SurfaceCreatedFromId(napi_env env, napi_callback_info info)
++{
++  size_t argc = 3;
++  napi_value args[3] = {nullptr, nullptr, nullptr};
++  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
++  int64_t surface_id = 0;
++  int32_t width = 0;
++  int32_t height = 0;
++  if (argc >= 1) {
++    napi_get_value_int64(env, args[0], &surface_id);
++  }
++  if (argc >= 2) {
++    napi_get_value_int32(env, args[1], &width);
++  }
++  if (argc >= 3) {
++    napi_get_value_int32(env, args[2], &height);
++  }
++  const int rc = GHOST_OHOS_surface_created_from_id(uint64_t(surface_id), width, height);
++  napi_value result = nullptr;
++  napi_create_int32(env, rc, &result);
++  return result;
++}
++
++napi_value SurfaceDestroyed(napi_env env, napi_callback_info /*info*/)
++{
++  GHOST_OHOS_surface_destroyed();
++  napi_value result = nullptr;
++  napi_get_undefined(env, &result);
++  return result;
++}
++
++napi_value RequestRedraw(napi_env env, napi_callback_info /*info*/)
++{
++  GHOST_OHOS_request_redraw(0);
++  napi_value result = nullptr;
++  napi_get_undefined(env, &result);
++  return result;
++}
++
++}  // namespace
++
++extern "C" __attribute__((visibility("default"))) napi_value Init(napi_env env, napi_value exports)
++{
++  napi_value export_instance = nullptr;
++  if (napi_get_named_property(env, exports, OH_NATIVE_XCOMPONENT_OBJ, &export_instance) == napi_ok) {
++    OH_NativeXComponent *component = nullptr;
++    if (napi_unwrap(env, export_instance, reinterpret_cast<void **>(&component)) == napi_ok &&
++        component != nullptr)
++    {
++      g_component = component;
++
++      static OH_NativeXComponent_Callback callback = {};
++      callback.OnSurfaceCreated = OnSurfaceCreatedCB;
++      callback.OnSurfaceChanged = OnSurfaceChangedCB;
++      callback.OnSurfaceDestroyed = OnSurfaceDestroyedCB;
++      callback.DispatchTouchEvent = DispatchTouchEventCB;
++      OH_NativeXComponent_RegisterCallback(component, &callback);
++
++      static OH_NativeXComponent_MouseEvent_Callback mouse_callback = {};
++      mouse_callback.DispatchMouseEvent = DispatchMouseEventCB;
++      mouse_callback.DispatchHoverEvent = DispatchHoverEventCB;
++      OH_NativeXComponent_RegisterMouseEventCallback(component, &mouse_callback);
++
++      OH_NativeXComponent_RegisterKeyEventCallback(component, DispatchKeyEventCB);
++    }
++  }
++
++  static napi_property_descriptor desc[] = {
++      {"surfaceCreatedFromId", nullptr, SurfaceCreatedFromId, nullptr, nullptr, nullptr, napi_default, nullptr},
++      {"surfaceDestroyed", nullptr, SurfaceDestroyed, nullptr, nullptr, nullptr, napi_default, nullptr},
++      {"requestRedraw", nullptr, RequestRedraw, nullptr, nullptr, nullptr, napi_default, nullptr},
++  };
++  napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
++  return exports;
++}
+diff --git a/intern/ghost/intern/GHOST_OHOS_bridge.cc b/intern/ghost/intern/GHOST_OHOS_bridge.cc
+new file mode 100755
+index 00000000..da6f7879
+--- /dev/null
++++ b/intern/ghost/intern/GHOST_OHOS_bridge.cc
+@@ -0,0 +1,411 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup GHOST
++ *
++ * Implementation of the OpenHarmony (OHOS) bridge: translates ArkUI
++ * XComponent callbacks (native window handle, touch/mouse/key events) into
++ * GHOST input events.
++ */
++
++#include "GHOST_OHOS_bridge.h"
++
++#include "../GHOST_Types.hh"
++
++#include <ace/xcomponent/native_xcomponent_key_event.h>
++#include <native_window/external_window.h>
++
++#include <chrono>
++#include <cstring>
++#include <deque>
++#include <mutex>
++
++namespace {
++
++struct BridgeState {
++  std::mutex mutex;
++  GHOST_OHOS_SurfaceInfo surface;
++  OHNativeWindow *owned_native_window = nullptr;
++  std::deque<GHOST_OHOS_InputEvent> queue;
++  void (*wakeup_fn)(void *) = nullptr;
++  void *wakeup_userdata = nullptr;
++  GHOST_SystemOHOS *consumer = nullptr;
++};
++
++BridgeState &state()
++{
++  static BridgeState s;
++  return s;
++}
++
++uint64_t now_ms()
++{
++  using namespace std::chrono;
++  return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
++}
++
++uint64_t ns_to_ms(uint64_t ns)
++{
++  return ns ? ns / 1000000ULL : now_ms();
++}
++
++void copy_utf8(char dst[8], const char *src)
++{
++  dst[0] = '\0';
++  if (!src) {
++    return;
++  }
++  /* GHOST_TEventKeyData::utf8_buf is 6 bytes; keep one spare for NUL. */
++  strncpy(dst, src, 7);
++  dst[7] = '\0';
++}
++
++void enqueue(const GHOST_OHOS_InputEvent &ev)
++{
++  BridgeState &s = state();
++  void (*wake)(void *) = nullptr;
++  void *wake_ud = nullptr;
++  {
++    std::lock_guard<std::mutex> lock(s.mutex);
++    s.queue.push_back(ev);
++    wake = s.wakeup_fn;
++    wake_ud = s.wakeup_userdata;
++  }
++  if (wake) {
++    wake(wake_ud);
++  }
++}
++
++}  // namespace
++
++/* -------------------------------------------------------------------- */
++/* Public C API                                                         */
++/* -------------------------------------------------------------------- */
++
++extern "C" {
++
++int GHOST_OHOS_surface_created(void *native_window, int32_t width, int32_t height)
++{
++  if (!native_window) {
++    return -1;
++  }
++  BridgeState &s = state();
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::SurfaceCreated;
++  ev.timestamp_ms = now_ms();
++  ev.native_window = native_window;
++  ev.width = uint32_t(width > 0 ? width : 0);
++  ev.height = uint32_t(height > 0 ? height : 0);
++  {
++    std::lock_guard<std::mutex> lock(s.mutex);
++    if (s.owned_native_window) {
++      OH_NativeWindow_DestroyNativeWindow(s.owned_native_window);
++      s.owned_native_window = nullptr;
++    }
++    s.surface.native_window = native_window;
++    s.surface.width = ev.width;
++    s.surface.height = ev.height;
++    s.surface.valid = true;
++  }
++  enqueue(ev);
++  return 0;
++}
++
++int GHOST_OHOS_surface_created_from_id(uint64_t surface_id, int32_t width, int32_t height)
++{
++  if (surface_id == 0) {
++    return -1;
++  }
++  BridgeState &s = state();
++  OHNativeWindow *window = nullptr;
++  if (OH_NativeWindow_CreateNativeWindowFromSurfaceId(surface_id, &window) != 0 || !window) {
++    return -2;
++  }
++  {
++    std::lock_guard<std::mutex> lock(s.mutex);
++    if (s.owned_native_window) {
++      OH_NativeWindow_DestroyNativeWindow(s.owned_native_window);
++    }
++    s.owned_native_window = window;
++    s.surface.surface_id = surface_id;
++  }
++  return GHOST_OHOS_surface_created(window, width, height);
++}
++
++void GHOST_OHOS_surface_changed(int32_t width, int32_t height)
++{
++  BridgeState &s = state();
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::SurfaceChanged;
++  ev.timestamp_ms = now_ms();
++  ev.width = uint32_t(width > 0 ? width : 0);
++  ev.height = uint32_t(height > 0 ? height : 0);
++  {
++    std::lock_guard<std::mutex> lock(s.mutex);
++    s.surface.width = ev.width;
++    s.surface.height = ev.height;
++  }
++  enqueue(ev);
++}
++
++void GHOST_OHOS_surface_destroyed(void)
++{
++  BridgeState &s = state();
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::SurfaceDestroyed;
++  ev.timestamp_ms = now_ms();
++  {
++    std::lock_guard<std::mutex> lock(s.mutex);
++    s.surface.valid = false;
++    s.surface.native_window = nullptr;
++    if (s.owned_native_window) {
++      OH_NativeWindow_DestroyNativeWindow(s.owned_native_window);
++      s.owned_native_window = nullptr;
++    }
++  }
++  enqueue(ev);
++}
++
++void GHOST_OHOS_on_pointer(int action,
++                           float x,
++                           float y,
++                           int32_t button,
++                           float pressure,
++                           uint64_t timestamp_ns)
++{
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::Pointer;
++  ev.timestamp_ms = ns_to_ms(timestamp_ns);
++  ev.x = x;
++  ev.y = y;
++  ev.button = button;
++  ev.pressure = pressure;
++  ev.pointer_action = action;
++  enqueue(ev);
++}
++
++void GHOST_OHOS_on_wheel(float delta_x, float delta_y, uint64_t timestamp_ns)
++{
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::Wheel;
++  ev.timestamp_ms = ns_to_ms(timestamp_ns);
++  ev.delta_x = int32_t(delta_x);
++  ev.delta_y = int32_t(delta_y);
++  enqueue(ev);
++}
++
++void GHOST_OHOS_on_key(int action,
++                       int32_t ohos_keycode,
++                       int32_t is_repeat,
++                       const char *utf8,
++                       uint64_t timestamp_ns)
++{
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::Key;
++  ev.timestamp_ms = ns_to_ms(timestamp_ns);
++  ev.key_action = action;
++  ev.keycode = ohos_keycode;
++  ev.is_repeat = is_repeat != 0;
++  copy_utf8(ev.utf8, utf8);
++  enqueue(ev);
++}
++
++void GHOST_OHOS_on_text(const char *utf8, uint64_t timestamp_ns)
++{
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::Text;
++  ev.timestamp_ms = ns_to_ms(timestamp_ns);
++  copy_utf8(ev.utf8, utf8);
++  enqueue(ev);
++}
++
++void GHOST_OHOS_request_redraw(uint64_t timestamp_ns)
++{
++  GHOST_OHOS_InputEvent ev;
++  ev.kind = GHOST_OHOS_EventKind::Redraw;
++  ev.timestamp_ms = ns_to_ms(timestamp_ns);
++  enqueue(ev);
++}
++
++int GHOST_OHOS_get_surface_size(int32_t *width, int32_t *height)
++{
++  BridgeState &s = state();
++  std::lock_guard<std::mutex> lock(s.mutex);
++  if (width) {
++    *width = int32_t(s.surface.width);
++  }
++  if (height) {
++    *height = int32_t(s.surface.height);
++  }
++  return s.surface.valid ? 1 : 0;
++}
++
++void *GHOST_OHOS_get_native_window(void)
++{
++  BridgeState &s = state();
++  std::lock_guard<std::mutex> lock(s.mutex);
++  return s.surface.native_window;
++}
++
++uint64_t GHOST_OHOS_get_surface_id(void)
++{
++  BridgeState &s = state();
++  std::lock_guard<std::mutex> lock(s.mutex);
++  return s.surface.surface_id;
++}
++
++int32_t GHOST_OHOS_map_keycode(int32_t code)
++{
++  /* Letters KEY_A..KEY_Z (2017..2042) map linearly onto GHOST_kKeyA..Z. */
++  if (code >= KEY_A && code <= KEY_Z) {
++    return int32_t(GHOST_kKeyA) + (code - KEY_A);
++  }
++  /* Digits KEY_0..KEY_9 (2000..2009) map linearly onto GHOST_kKey0..9. */
++  if (code >= KEY_0 && code <= KEY_9) {
++    return int32_t(GHOST_kKey0) + (code - KEY_0);
++  }
++  /* Numpad digits (KEY_NUMPAD_0..9 if present, 3000 range in OHOS). */
++  switch (code) {
++    case KEY_SPACE:
++      return GHOST_kKeySpace;
++    case KEY_TAB:
++      return GHOST_kKeyTab;
++    case KEY_ENTER:
++      return GHOST_kKeyEnter;
++    case KEY_DEL:
++      return GHOST_kKeyBackSpace;
++    case KEY_FORWARD_DEL:
++      return GHOST_kKeyDelete;
++    case KEY_ESCAPE:
++      return GHOST_kKeyEsc;
++    case KEY_SHIFT_LEFT:
++      return GHOST_kKeyLeftShift;
++    case KEY_SHIFT_RIGHT:
++      return GHOST_kKeyRightShift;
++    case KEY_CTRL_LEFT:
++      return GHOST_kKeyLeftControl;
++    case KEY_CTRL_RIGHT:
++      return GHOST_kKeyRightControl;
++    case KEY_ALT_LEFT:
++      return GHOST_kKeyLeftAlt;
++    case KEY_ALT_RIGHT:
++      return GHOST_kKeyRightAlt;
++    case KEY_META_LEFT:
++      return GHOST_kKeyLeftOS;
++    case KEY_META_RIGHT:
++      return GHOST_kKeyRightOS;
++    case KEY_CAPS_LOCK:
++      return GHOST_kKeyCapsLock;
++    case KEY_SCROLL_LOCK:
++      return GHOST_kKeyScrollLock;
++    case KEY_MOVE_HOME:
++      return GHOST_kKeyHome;
++    case KEY_MOVE_END:
++      return GHOST_kKeyEnd;
++    case KEY_PAGE_UP:
++      return GHOST_kKeyUpPage;
++    case KEY_PAGE_DOWN:
++      return GHOST_kKeyDownPage;
++    case KEY_INSERT:
++      return GHOST_kKeyInsert;
++    case KEY_DPAD_UP:
++      return GHOST_kKeyUpArrow;
++    case KEY_DPAD_DOWN:
++      return GHOST_kKeyDownArrow;
++    case KEY_DPAD_LEFT:
++      return GHOST_kKeyLeftArrow;
++    case KEY_DPAD_RIGHT:
++      return GHOST_kKeyRightArrow;
++    case KEY_COMMA:
++      return GHOST_kKeyComma;
++    case KEY_PERIOD:
++      return GHOST_kKeyPeriod;
++    case KEY_MINUS:
++      return GHOST_kKeyMinus;
++    case KEY_PLUS:
++      return GHOST_kKeyPlus;
++    case KEY_EQUALS:
++      return GHOST_kKeyEqual;
++    case KEY_SEMICOLON:
++      return GHOST_kKeySemicolon;
++    case KEY_APOSTROPHE:
++      return GHOST_kKeyQuote;
++    case KEY_GRAVE:
++      return GHOST_kKeyAccentGrave;
++    case KEY_SLASH:
++      return GHOST_kKeySlash;
++    case KEY_BACKSLASH:
++      return GHOST_kKeyBackslash;
++    case KEY_LEFT_BRACKET:
++      return GHOST_kKeyLeftBracket;
++    case KEY_RIGHT_BRACKET:
++      return GHOST_kKeyRightBracket;
++    case KEY_SYSRQ:
++      return GHOST_kKeyPrintScreen;
++    case KEY_BREAK:
++      return GHOST_kKeyPause;
++    case KEY_F1:
++      return GHOST_kKeyF1;
++    case KEY_F2:
++      return GHOST_kKeyF2;
++    case KEY_F3:
++      return GHOST_kKeyF3;
++    case KEY_F4:
++      return GHOST_kKeyF4;
++    case KEY_F5:
++      return GHOST_kKeyF5;
++    case KEY_F6:
++      return GHOST_kKeyF6;
++    case KEY_F7:
++      return GHOST_kKeyF7;
++    case KEY_F8:
++      return GHOST_kKeyF8;
++    case KEY_F9:
++      return GHOST_kKeyF9;
++    case KEY_F10:
++      return GHOST_kKeyF10;
++    case KEY_F11:
++      return GHOST_kKeyF11;
++    case KEY_F12:
++      return GHOST_kKeyF12;
++    default:
++      return GHOST_kKeyUnknown;
++  }
++}
++
++} /* extern "C" */
++
++/* -------------------------------------------------------------------- */
++/* Internal C++ helpers (GHOST_SystemOHOS)                              */
++/* -------------------------------------------------------------------- */
++
++GHOST_OHOS_SurfaceInfo GHOST_OHOS_bridge_surface_info()
++{
++  BridgeState &s = state();
++  std::lock_guard<std::mutex> lock(s.mutex);
++  return s.surface;
++}
++
++void GHOST_OHOS_bridge_set_consumer(GHOST_SystemOHOS *system)
++{
++  BridgeState &s = state();
++  std::lock_guard<std::mutex> lock(s.mutex);
++  s.consumer = system;
++}
++
++void GHOST_OHOS_bridge_pop_events(std::deque<GHOST_OHOS_InputEvent> &out)
++{
++  BridgeState &s = state();
++  std::lock_guard<std::mutex> lock(s.mutex);
++  out.swap(s.queue);
++}
++
++void GHOST_OHOS_bridge_set_wakeup(void (*wakeup_fn)(void *), void *userdata)
++{
++  BridgeState &s = state();
++  std::lock_guard<std::mutex> lock(s.mutex);
++  s.wakeup_fn = wakeup_fn;
++  s.wakeup_userdata = userdata;
++}
+diff --git a/intern/ghost/intern/GHOST_OHOS_bridge.h b/intern/ghost/intern/GHOST_OHOS_bridge.h
+new file mode 100755
+index 00000000..d5133c66
+--- /dev/null
++++ b/intern/ghost/intern/GHOST_OHOS_bridge.h
+@@ -0,0 +1,177 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup GHOST
++ *
++ * C entry points for the OpenHarmony (OHOS) GHOST backend.
++ *
++ * ArkUI's `XComponent` (NativeXComponent) hands the application a native
++ * `OHNativeWindow*` (`struct NativeWindow*`, also cached as a surface id). The
++ * NAPI glue module (see `GHOST_OHOS_NAPI.cc`) forwards that handle and the
++ * XComponent input callbacks into these functions. All functions are safe to
++ * call from any thread; input is queued and drained by
++ * `GHOST_SystemOHOS::processEvents()` on Blender's main thread.
++ *
++ * This header is also usable from C.
++ */
++
++#pragma once
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** Pointer (touch/mouse/stylus) action delivered to Blender. */
++enum GHOST_OHOS_PointerAction {
++  GHOST_OHOS_POINTER_DOWN = 0,
++  GHOST_OHOS_POINTER_UP = 1,
++  GHOST_OHOS_POINTER_MOVE = 2,
++  GHOST_OHOS_POINTER_CANCEL = 3,
++};
++
++/** Key action delivered to Blender. */
++enum GHOST_OHOS_KeyAction {
++  GHOST_OHOS_KEY_DOWN = 0,
++  GHOST_OHOS_KEY_UP = 1,
++};
++
++/** Mouse button ids used by the bridge (matches GHOST_TButtonMask*). */
++enum GHOST_OHOS_Button {
++  GHOST_OHOS_BUTTON_LEFT = 0,
++  GHOST_OHOS_BUTTON_MIDDLE = 1,
++  GHOST_OHOS_BUTTON_RIGHT = 2,
++};
++
++/**
++ * Install the current OHOS native window (`OHNativeWindow*` obtained from
++ * `OH_NativeXComponent_GetNativeWindow()` or
++ * `OH_NativeWindow_CreateNativeWindowFromSurfaceId()`).
++ *
++ * \param native_window: opaque `OHNativeWindow*` (must stay valid until the
++ *                      surface is destroyed).
++ * \param width, height: surface size in physical pixels.
++ * \returns 0 on success.
++ */
++int GHOST_OHOS_surface_created(void *native_window, int32_t width, int32_t height);
++
++/**
++ * Alternative hand-off path using only the XComponent surface id
++ * (`OH_NativeWindow_GetSurfaceId()`). The bridge creates an `OHNativeWindow*`
++ * through `OH_NativeWindow_CreateNativeWindowFromSurfaceId()`.
++ */
++int GHOST_OHOS_surface_created_from_id(uint64_t surface_id, int32_t width, int32_t height);
++
++/** Update the surface size (e.g. XComponent `OnSurfaceChanged` / rotation). */
++void GHOST_OHOS_surface_changed(int32_t width, int32_t height);
++
++/** Notify that the XComponent surface is gone (window hidden/background). */
++void GHOST_OHOS_surface_destroyed(void);
++
++/** Enqueue a pointer/touch event. Coordinates are in surface pixels. */
++void GHOST_OHOS_on_pointer(int action,
++                           float x,
++                           float y,
++                           int32_t button,
++                           float pressure,
++                           uint64_t timestamp_ns);
++
++/** Enqueue a mouse wheel event. Deltas are in surface pixels (positive = down/right). */
++void GHOST_OHOS_on_wheel(float delta_x, float delta_y, uint64_t timestamp_ns);
++
++/**
++ * Enqueue a key event.
++ * \param ohos_keycode: OHOS `KEY_*` value (e.g. `KEY_A = 2017`).
++ * \param utf8: UTF-8 text for this key press (may be null).
++ */
++void GHOST_OHOS_on_key(int action,
++                       int32_t ohos_keycode,
++                       int32_t is_repeat,
++                       const char *utf8,
++                       uint64_t timestamp_ns);
++
++/** Enqueue composed text input (IME / soft keyboard), UTF-8. */
++void GHOST_OHOS_on_text(const char *utf8, uint64_t timestamp_ns);
++
++/** Request a redraw (XComponent `OnSurfaceCreated` / frame callback / vsync). */
++void GHOST_OHOS_request_redraw(uint64_t timestamp_ns);
++
++/** Copy out the current surface size. Returns 1 if a surface is attached. */
++int GHOST_OHOS_get_surface_size(int32_t *width, int32_t *height);
++
++/** Returns the current `OHNativeWindow*` (or null). */
++void *GHOST_OHOS_get_native_window(void);
++
++/** Returns the current surface id (or 0). */
++uint64_t GHOST_OHOS_get_surface_id(void);
++
++/** Map an OHOS `KEY_*` code to a `GHOST_TKey` value (returns GHOST_kKeyUnknown = -1). */
++int32_t GHOST_OHOS_map_keycode(int32_t ohos_keycode);
++
++#ifdef __cplusplus
++} /* extern "C" */
++
++#  include <deque>
++#  include <mutex>
++
++/** Event kinds exchanged between the bridge and GHOST_SystemOHOS. */
++enum class GHOST_OHOS_EventKind : uint8_t {
++  Pointer = 0,
++  Wheel,
++  Key,
++  Text,
++  Redraw,
++  SurfaceCreated,
++  SurfaceChanged,
++  SurfaceDestroyed,
++};
++
++/** Internal event struct queued by the bridge and consumed by GHOST_SystemOHOS. */
++struct GHOST_OHOS_InputEvent {
++  GHOST_OHOS_EventKind kind = GHOST_OHOS_EventKind::Redraw;
++  uint64_t timestamp_ms = 0;
++  float x = 0.0f;
++  float y = 0.0f;
++  int32_t button = 0;
++  float pressure = 1.0f;
++  int32_t delta_x = 0;
++  int32_t delta_y = 0;
++  int32_t keycode = 0;
++  bool is_repeat = false;
++  int32_t pointer_action = 0;
++  int32_t key_action = 0;
++  uint32_t width = 0;
++  uint32_t height = 0;
++  char utf8[8] = {0};
++  void *native_window = nullptr;
++  uint64_t surface_id = 0;
++};
++
++/** Short description of the current surface, used by GHOST_SystemOHOS at window creation. */
++struct GHOST_OHOS_SurfaceInfo {
++  void *native_window = nullptr;
++  uint64_t surface_id = 0;
++  uint32_t width = 0;
++  uint32_t height = 0;
++  bool valid = false;
++};
++
++/** Internal: read the current surface info (thread-safe). */
++GHOST_OHOS_SurfaceInfo GHOST_OHOS_bridge_surface_info();
++
++/**
++ * Internal: register the GHOST system as the consumer of bridge events. The
++ * system drains pending events itself via GHOST_OHOS_bridge_pop_events().
++ */
++void GHOST_OHOS_bridge_set_consumer(class GHOST_SystemOHOS *system);
++
++/** Internal: move queued events into `out`. */
++void GHOST_OHOS_bridge_pop_events(std::deque<GHOST_OHOS_InputEvent> &out);
++
++/** Internal: wake a waiting consumer (called from bridge threads). */
++void GHOST_OHOS_bridge_set_wakeup(void (*wakeup_fn)(void *), void *userdata);
++
++#endif /* __cplusplus */
+diff --git a/intern/ghost/intern/GHOST_SystemOHOS.cc b/intern/ghost/intern/GHOST_SystemOHOS.cc
+new file mode 100755
+index 00000000..34745c70
+--- /dev/null
++++ b/intern/ghost/intern/GHOST_SystemOHOS.cc
+@@ -0,0 +1,479 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup GHOST
++ * Definition of GHOST_SystemOHOS class.
++ */
++
++#include "GHOST_SystemOHOS.hh"
++
++#include "GHOST_ContextNone.hh"
++#include "GHOST_Event.hh"
++#include "GHOST_EventButton.hh"
++#include "GHOST_EventCursor.hh"
++#include "GHOST_EventKey.hh"
++#include "GHOST_EventWheel.hh"
++#include "GHOST_WindowManager.hh"
++
++#ifdef WITH_OPENGL_BACKEND
++#  include "GHOST_ContextEGL.hh"
++#endif
++#ifdef WITH_VULKAN_BACKEND
++#  include "GHOST_ContextVK.hh"
++#endif
++
++#include <chrono>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++
++GHOST_SystemOHOS::GHOST_SystemOHOS() : GHOST_System()
++{
++  const GHOST_OHOS_SurfaceInfo info = GHOST_OHOS_bridge_surface_info();
++  native_window_ = info.native_window;
++  surface_width_ = info.width;
++  surface_height_ = info.height;
++  surface_valid_ = info.valid;
++}
++
++GHOST_SystemOHOS::~GHOST_SystemOHOS()
++{
++  GHOST_OHOS_bridge_set_wakeup(nullptr, nullptr);
++  GHOST_OHOS_bridge_set_consumer(nullptr);
++  initialized_.store(false);
++  window_ = nullptr;
++}
++
++void GHOST_SystemOHOS::wakeup_cb(void *userdata)
++{
++  GHOST_SystemOHOS *system = static_cast<GHOST_SystemOHOS *>(userdata);
++  if (!system) {
++    return;
++  }
++  /* Notify under the mutex to avoid a lost wake-up. */
++  {
++    std::lock_guard<std::mutex> lock(system->mutex_);
++  }
++  system->event_cv_.notify_all();
++}
++
++GHOST_TSuccess GHOST_SystemOHOS::init()
++{
++  GHOST_TSuccess success = GHOST_System::init();
++  if (success != GHOST_kSuccess) {
++    return success;
++  }
++  GHOST_OHOS_bridge_set_wakeup(&GHOST_SystemOHOS::wakeup_cb, this);
++  GHOST_OHOS_bridge_set_consumer(this);
++  initialized_.store(true);
++  /* Drain events which arrived before GHOST was initialized (e.g. surface created). */
++  drainEvents();
++  return GHOST_kSuccess;
++}
++
++bool GHOST_SystemOHOS::hasNativeSurface() const
++{
++  return surface_valid_ && native_window_ != nullptr;
++}
++
++void GHOST_SystemOHOS::getNativeSurfaceSize(uint32_t &width, uint32_t &height) const
++{
++  width = surface_width_;
++  height = surface_height_;
++}
++
++uint64_t GHOST_SystemOHOS::getMilliSeconds() const
++{
++  using namespace std::chrono;
++  return uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
++}
++
++GHOST_TSuccess GHOST_SystemOHOS::getModifierKeys(GHOST_ModifierKeys &keys) const
++{
++  keys = modifier_keys_;
++  return GHOST_kSuccess;
++}
++
++GHOST_TSuccess GHOST_SystemOHOS::getButtons(GHOST_Buttons &buttons) const
++{
++  buttons = buttons_;
++  return GHOST_kSuccess;
++}
++
++GHOST_TCapabilityFlag GHOST_SystemOHOS::getCapabilities() const
++{
++  return GHOST_TCapabilityFlag(
++      GHOST_CAPABILITY_FLAG_ALL &
++      ~(
++          /* Clipboard is handled by the ArkUI side, not wired into GHOST yet. */
++          GHOST_kCapabilityClipboardPrimary |
++          /* No desktop color sampling. */
++          GHOST_kCapabilityDesktopSample |
++          /* No IME integration yet. */
++          GHOST_kCapabilityInputIME |
++          /* Decorations are managed by ArkUI. */
++          GHOST_kCapabilityWindowDecorationStyles |
++          /* Single full-screen XComponent surface. */
++          GHOST_kCapabilityMultiMonitorPlacement |
++          /* No Hyper modifier. */
++          GHOST_kCapabilityKeyboardHyperKey |
++          /* Hardware cursors are managed by ArkUI. */
++          GHOST_kCapabilityCursorRGBA |
++          /* No cursor generator. */
++          GHOST_kCapabilityCursorGenerator |
++          /* No window path metadata. */
++          GHOST_kCapabilityWindowPath));
++}
++
++char *GHOST_SystemOHOS::getClipboard(bool /*selection*/) const
++{
++  return nullptr;
++}
++
++void GHOST_SystemOHOS::putClipboard(const char * /*buffer*/, bool /*selection*/) const
++{
++}
++
++GHOST_TSuccess GHOST_SystemOHOS::getCursorPosition(int32_t &x, int32_t &y) const
++{
++  x = cursor_x_;
++  y = cursor_y_;
++  return GHOST_kSuccess;
++}
++
++GHOST_TSuccess GHOST_SystemOHOS::setCursorPosition(int32_t x, int32_t y)
++{
++  /* ArkUI does not expose a free cursor warp; stash the position for getCursorPosition(). */
++  cursor_x_ = x;
++  cursor_y_ = y;
++  return GHOST_kSuccess;
++}
++
++void GHOST_SystemOHOS::getMainDisplayDimensions(uint32_t &width, uint32_t &height) const
++{
++  if (surface_width_ > 0 && surface_height_ > 0) {
++    width = surface_width_;
++    height = surface_height_;
++    return;
++  }
++  width = 1920;
++  height = 1080;
++}
++
++void GHOST_SystemOHOS::getAllDisplayDimensions(uint32_t &width, uint32_t &height) const
++{
++  getMainDisplayDimensions(width, height);
++}
++
++GHOST_IContext *GHOST_SystemOHOS::createOffscreenContext(GHOST_GPUSettings gpu_settings)
++{
++  const GHOST_ContextParams context_params_offscreen =
++      GHOST_CONTEXT_PARAMS_FROM_GPU_SETTINGS_OFFSCREEN(gpu_settings);
++
++  switch (gpu_settings.context_type) {
++#ifdef WITH_OPENGL_BACKEND
++    case GHOST_kDrawingContextTypeOpenGL: {
++      for (int minor = 2; minor >= 0; --minor) {
++        GHOST_Context *context = new GHOST_ContextEGL(this,
++                                                      context_params_offscreen,
++                                                      EGLNativeWindowType(nullptr),
++                                                      EGL_DEFAULT_DISPLAY,
++                                                      0,
++                                                      3,
++                                                      minor,
++                                                      GHOST_OPENGL_EGL_CONTEXT_FLAGS,
++                                                      GHOST_OPENGL_EGL_RESET_NOTIFICATION_STRATEGY,
++                                                      EGL_OPENGL_ES_API);
++        if (context->initializeDrawingContext()) {
++          return context;
++        }
++        delete context;
++      }
++      return nullptr;
++    }
++#endif
++#ifdef WITH_VULKAN_BACKEND
++    case GHOST_kDrawingContextTypeVulkan: {
++      GHOST_Context *context = new GHOST_ContextVK(context_params_offscreen,
++                                                   GHOST_kVulkanPlatformHeadless,
++                                                   0,
++                                                   0,
++                                                   nullptr,
++                                                   nullptr,
++                                                   nullptr,
++                                                   1,
++                                                   1,
++                                                   gpu_settings.preferred_device);
++      if (context->initializeDrawingContext()) {
++        return context;
++      }
++      delete context;
++      return nullptr;
++    }
++#endif
++    default:
++      return nullptr;
++  }
++}
++
++GHOST_TSuccess GHOST_SystemOHOS::disposeContext(GHOST_IContext *context)
++{
++  delete context;
++  return GHOST_kSuccess;
++}
++
++GHOST_IWindow *GHOST_SystemOHOS::createWindow(const char *title,
++                                              int32_t left,
++                                              int32_t top,
++                                              uint32_t width,
++                                              uint32_t height,
++                                              GHOST_TWindowState state,
++                                              GHOST_GPUSettings gpu_settings,
++                                              const bool exclusive,
++                                              const bool /*is_dialog*/,
++                                              const GHOST_IWindow *parent_window)
++{
++  if (surface_width_ > 0 && surface_height_ > 0) {
++    /* Prefer the actual XComponent surface dimensions. */
++    width = surface_width_;
++    height = surface_height_;
++  }
++
++  const GHOST_ContextParams context_params = GHOST_CONTEXT_PARAMS_FROM_GPU_SETTINGS(gpu_settings);
++  GHOST_WindowOHOS *window = new GHOST_WindowOHOS(this,
++                                                  title,
++                                                  left,
++                                                  top,
++                                                  width,
++                                                  height,
++                                                  state,
++                                                  gpu_settings.context_type,
++                                                  context_params,
++                                                  native_window_,
++                                                  exclusive);
++  if (window) {
++    if (window->getValid()) {
++      window_ = window;
++      window_manager_->addWindow(window);
++      window_manager_->setActiveWindow(window);
++      pushEvent(std::make_unique<GHOST_Event>(getMilliSeconds(), GHOST_kEventWindowSize, window));
++    }
++    else {
++      delete window;
++      window = nullptr;
++    }
++  }
++  return window;
++}
++
++void GHOST_SystemOHOS::pushRedrawEvent(GHOST_WindowOHOS *window)
++{
++  if (!initialized_.load() || !window) {
++    return;
++  }
++  pushEvent(std::make_unique<GHOST_Event>(getMilliSeconds(), GHOST_kEventWindowUpdate, window));
++}
++
++/* -------------------------------------------------------------------- */
++/* Event processing                                                      */
++/* -------------------------------------------------------------------- */
++
++void GHOST_SystemOHOS::drainEvents()
++{
++  std::deque<GHOST_OHOS_InputEvent> events;
++  GHOST_OHOS_bridge_pop_events(events);
++  if (events.empty()) {
++    return;
++  }
++
++  GHOST_IWindow *window = window_ ? static_cast<GHOST_IWindow *>(window_) : nullptr;
++  if (!window && window_manager_) {
++    window = window_manager_->getActiveWindow();
++  }
++
++  for (const GHOST_OHOS_InputEvent &ev : events) {
++    const uint64_t ms = ev.timestamp_ms;
++
++    switch (ev.kind) {
++      case GHOST_OHOS_EventKind::SurfaceCreated: {
++        native_window_ = ev.native_window;
++        surface_width_ = ev.width;
++        surface_height_ = ev.height;
++        surface_valid_ = true;
++        if (window_) {
++          window_->onNativeSurfaceCreated(ev.native_window, ev.width, ev.height);
++          if (window) {
++            pushEvent(std::make_unique<GHOST_Event>(ms, GHOST_kEventWindowSize, window));
++          }
++        }
++        break;
++      }
++      case GHOST_OHOS_EventKind::SurfaceChanged: {
++        if (ev.width > 0) {
++          surface_width_ = ev.width;
++        }
++        if (ev.height > 0) {
++          surface_height_ = ev.height;
++        }
++        if (window_) {
++          window_->onNativeSurfaceChanged(surface_width_, surface_height_);
++          if (window) {
++            pushEvent(std::make_unique<GHOST_Event>(ms, GHOST_kEventWindowSize, window));
++          }
++        }
++        break;
++      }
++      case GHOST_OHOS_EventKind::SurfaceDestroyed: {
++        native_window_ = nullptr;
++        surface_valid_ = false;
++        if (window_) {
++          window_->onNativeSurfaceDestroyed();
++        }
++        break;
++      }
++      case GHOST_OHOS_EventKind::Pointer: {
++        if (!window) {
++          break;
++        }
++        const int32_t x = int32_t(ev.x);
++        const int32_t y = int32_t(ev.y);
++        cursor_x_ = x;
++        cursor_y_ = y;
++        const GHOST_TButton button = (ev.button == GHOST_OHOS_BUTTON_RIGHT) ?
++                                         GHOST_kButtonMaskRight :
++                                         ((ev.button == GHOST_OHOS_BUTTON_MIDDLE) ?
++                                              GHOST_kButtonMaskMiddle :
++                                              GHOST_kButtonMaskLeft);
++        if (ev.pointer_action == GHOST_OHOS_POINTER_MOVE || ev.pointer_action == GHOST_OHOS_POINTER_DOWN) {
++          pushEvent(std::make_unique<GHOST_EventCursor>(
++              ms, GHOST_kEventCursorMove, window, x, y, GHOST_TABLET_DATA_NONE));
++        }
++        if (ev.pointer_action == GHOST_OHOS_POINTER_DOWN ||
++            ev.pointer_action == GHOST_OHOS_POINTER_UP ||
++            ev.pointer_action == GHOST_OHOS_POINTER_CANCEL)
++        {
++          const bool down = (ev.pointer_action == GHOST_OHOS_POINTER_DOWN);
++          buttons_.set(button, down);
++          pushEvent(std::make_unique<GHOST_EventButton>(
++              ms, down ? GHOST_kEventButtonDown : GHOST_kEventButtonUp, window, button, GHOST_TABLET_DATA_NONE));
++        }
++        break;
++      }
++      case GHOST_OHOS_EventKind::Wheel: {
++        if (!window) {
++          break;
++        }
++        if (ev.delta_y != 0) {
++          /* ArkUI reports positive deltaY when scrolling down; GHOST positive wheel is away from user. */
++          const int32_t ticks = ev.delta_y > 0 ? -1 : 1;
++          pushEvent(std::make_unique<GHOST_EventWheel>(
++              ms, window, GHOST_kEventWheelAxisVertical, ticks));
++        }
++        if (ev.delta_x != 0) {
++          const int32_t ticks = ev.delta_x > 0 ? 1 : -1;
++          pushEvent(std::make_unique<GHOST_EventWheel>(
++              ms, window, GHOST_kEventWheelAxisHorizontal, ticks));
++        }
++        break;
++      }
++      case GHOST_OHOS_EventKind::Key: {
++        if (!window) {
++          break;
++        }
++        const GHOST_TKey key = GHOST_TKey(GHOST_OHOS_map_keycode(ev.keycode));
++        const bool down = (ev.key_action == GHOST_OHOS_KEY_DOWN);
++        if (down) {
++          switch (key) {
++            case GHOST_kKeyLeftShift:
++              modifier_keys_.set(GHOST_kModifierKeyLeftShift, true);
++              break;
++            case GHOST_kKeyRightShift:
++              modifier_keys_.set(GHOST_kModifierKeyRightShift, true);
++              break;
++            case GHOST_kKeyLeftControl:
++              modifier_keys_.set(GHOST_kModifierKeyLeftControl, true);
++              break;
++            case GHOST_kKeyRightControl:
++              modifier_keys_.set(GHOST_kModifierKeyRightControl, true);
++              break;
++            case GHOST_kKeyLeftAlt:
++              modifier_keys_.set(GHOST_kModifierKeyLeftAlt, true);
++              break;
++            case GHOST_kKeyRightAlt:
++              modifier_keys_.set(GHOST_kModifierKeyRightAlt, true);
++              break;
++            case GHOST_kKeyLeftOS:
++              modifier_keys_.set(GHOST_kModifierKeyLeftOS, true);
++              break;
++            case GHOST_kKeyRightOS:
++              modifier_keys_.set(GHOST_kModifierKeyRightOS, true);
++              break;
++            default:
++              break;
++          }
++          pushEvent(std::make_unique<GHOST_EventKey>(
++              ms, GHOST_kEventKeyDown, window, key, ev.is_repeat, ev.utf8[0] ? ev.utf8 : nullptr));
++        }
++        else {
++          switch (key) {
++            case GHOST_kKeyLeftShift:
++              modifier_keys_.set(GHOST_kModifierKeyLeftShift, false);
++              break;
++            case GHOST_kKeyRightShift:
++              modifier_keys_.set(GHOST_kModifierKeyRightShift, false);
++              break;
++            case GHOST_kKeyLeftControl:
++              modifier_keys_.set(GHOST_kModifierKeyLeftControl, false);
++              break;
++            case GHOST_kKeyRightControl:
++              modifier_keys_.set(GHOST_kModifierKeyRightControl, false);
++              break;
++            case GHOST_kKeyLeftAlt:
++              modifier_keys_.set(GHOST_kModifierKeyLeftAlt, false);
++              break;
++            case GHOST_kKeyRightAlt:
++              modifier_keys_.set(GHOST_kModifierKeyRightAlt, false);
++              break;
++            case GHOST_kKeyLeftOS:
++              modifier_keys_.set(GHOST_kModifierKeyLeftOS, false);
++              break;
++            case GHOST_kKeyRightOS:
++              modifier_keys_.set(GHOST_kModifierKeyRightOS, false);
++              break;
++            default:
++              break;
++          }
++          pushEvent(std::make_unique<GHOST_EventKey>(ms, GHOST_kEventKeyUp, window, key, false));
++        }
++        break;
++      }
++      case GHOST_OHOS_EventKind::Text: {
++        if (!window || !ev.utf8[0]) {
++          break;
++        }
++        pushEvent(std::make_unique<GHOST_EventKey>(
++            ms, GHOST_kEventKeyDown, window, GHOST_kKeyUnknown, false, ev.utf8));
++        break;
++      }
++      case GHOST_OHOS_EventKind::Redraw: {
++        if (window) {
++          pushEvent(std::make_unique<GHOST_Event>(ms, GHOST_kEventWindowUpdate, window));
++        }
++        break;
++      }
++    }
++  }
++}
++
++bool GHOST_SystemOHOS::processEvents(bool waitForEvent)
++{
++  if (waitForEvent) {
++    std::unique_lock<std::mutex> lock(mutex_);
++    event_cv_.wait_for(lock, std::chrono::milliseconds(10));
++  }
++  drainEvents();
++  dispatchEvents();
++  return true;
++}
+diff --git a/intern/ghost/intern/GHOST_SystemOHOS.hh b/intern/ghost/intern/GHOST_SystemOHOS.hh
+new file mode 100755
+index 00000000..3ff16ac5
+--- /dev/null
++++ b/intern/ghost/intern/GHOST_SystemOHOS.hh
+@@ -0,0 +1,102 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup GHOST
++ * Declaration of GHOST_SystemOHOS class.
++ *
++ * Native OpenHarmony window system backend. Input and surface lifecycle events
++ * arrive from the ArkUI XComponent bridge (`GHOST_OHOS_bridge.cc`) and are
++ * translated into GHOST events on the main thread.
++ */
++
++#pragma once
++
++#include "../GHOST_Types.hh"
++#include "GHOST_OHOS_bridge.h"
++#include "GHOST_System.hh"
++#include "GHOST_WindowOHOS.hh"
++
++#include <atomic>
++#include <condition_variable>
++#include <deque>
++#include <mutex>
++
++class GHOST_SystemOHOS : public GHOST_System {
++ public:
++  GHOST_SystemOHOS();
++  ~GHOST_SystemOHOS() override;
++
++  /* GHOST_ISystem */
++  bool processEvents(bool waitForEvent) override;
++  bool setConsoleWindowState(GHOST_TConsoleWindowState /*action*/) override
++  {
++    return false;
++  }
++  GHOST_TSuccess getModifierKeys(GHOST_ModifierKeys &keys) const override;
++  GHOST_TSuccess getButtons(GHOST_Buttons &buttons) const override;
++  GHOST_TCapabilityFlag getCapabilities() const override;
++  char *getClipboard(bool selection) const override;
++  void putClipboard(const char *buffer, bool selection) const override;
++  uint64_t getMilliSeconds() const override;
++  uint8_t getNumDisplays() const override
++  {
++    return 1;
++  }
++  GHOST_TSuccess getCursorPosition(int32_t &x, int32_t &y) const override;
++  GHOST_TSuccess setCursorPosition(int32_t x, int32_t y) override;
++  void getMainDisplayDimensions(uint32_t &width, uint32_t &height) const override;
++  void getAllDisplayDimensions(uint32_t &width, uint32_t &height) const override;
++  GHOST_IContext *createOffscreenContext(GHOST_GPUSettings gpu_settings) override;
++  GHOST_TSuccess disposeContext(GHOST_IContext *context) override;
++
++  GHOST_IWindow *createWindow(const char *title,
++                              int32_t left,
++                              int32_t top,
++                              uint32_t width,
++                              uint32_t height,
++                              GHOST_TWindowState state,
++                              GHOST_GPUSettings gpu_settings,
++                              const bool exclusive = false,
++                              const bool is_dialog = false,
++                              const GHOST_IWindow *parent_window = nullptr) override;
++
++  GHOST_IWindow *getWindowUnderCursor(int32_t /*x*/, int32_t /*y*/) override
++  {
++    return window_;
++  }
++
++  /** \name OHOS specific helpers
++   * \{ */
++  /** True while an ArkUI XComponent surface is attached. */
++  bool hasNativeSurface() const;
++  /** Schedule a `GHOST_kEventWindowUpdate` for `window`. */
++  void pushRedrawEvent(GHOST_WindowOHOS *window);
++  /** Current ArkUI surface size in physical pixels (0 when detached). */
++  void getNativeSurfaceSize(uint32_t &width, uint32_t &height) const;
++  /** \{ */
++
++ protected:
++  GHOST_TSuccess init() override;
++
++ private:
++  static void wakeup_cb(void *userdata);
++  void drainEvents();
++
++  GHOST_WindowOHOS *window_ = nullptr;
++  mutable std::mutex mutex_;
++  std::condition_variable event_cv_;
++  std::atomic<bool> initialized_{false};
++
++  GHOST_ModifierKeys modifier_keys_;
++  GHOST_Buttons buttons_;
++  int32_t cursor_x_ = 0;
++  int32_t cursor_y_ = 0;
++
++  /* Copied from the bridge when the surface is attached. */
++  void *native_window_ = nullptr;
++  uint32_t surface_width_ = 0;
++  uint32_t surface_height_ = 0;
++  bool surface_valid_ = false;
++};
+diff --git a/intern/ghost/intern/GHOST_WindowOHOS.cc b/intern/ghost/intern/GHOST_WindowOHOS.cc
+new file mode 100755
+index 00000000..10c5e3ea
+--- /dev/null
++++ b/intern/ghost/intern/GHOST_WindowOHOS.cc
+@@ -0,0 +1,273 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup GHOST
++ * Definition of GHOST_WindowOHOS class.
++ */
++
++#include "GHOST_WindowOHOS.hh"
++
++#include "GHOST_SystemOHOS.hh"
++
++#ifdef WITH_OPENGL_BACKEND
++#  include "GHOST_ContextEGL.hh"
++#endif
++
++#include <EGL/egl.h>
++
++#include <cstdio>
++#include <utility>
++
++GHOST_WindowOHOS::GHOST_WindowOHOS(GHOST_SystemOHOS *system,
++                                   const char *title,
++                                   int32_t left,
++                                   int32_t top,
++                                   uint32_t width,
++                                   uint32_t height,
++                                   GHOST_TWindowState state,
++                                   GHOST_TDrawingContextType context_type,
++                                   const GHOST_ContextParams &context_params,
++                                   void *native_window,
++                                   const bool exclusive)
++    : GHOST_Window(width, height, state, context_params, exclusive),
++      system_(system),
++      native_window_(native_window),
++      title_(title ? title : "Blender"),
++      width_(width),
++      height_(height),
++      left_(left),
++      top_(top),
++      state_(state),
++      valid_setup_(false),
++      invalid_(false)
++{
++  if (native_window_ == nullptr) {
++    /* The ArkUI surface may not exist yet (background/headless start). Fall back
++     * to an EGL pbuffer surface until `onNativeSurfaceCreated()` is called. */
++    native_window_ = nullptr;
++  }
++
++  if (context_type == GHOST_kDrawingContextTypeNone) {
++    valid_setup_ = true;
++  }
++  else if (setDrawingContextType(context_type) == GHOST_kSuccess) {
++    valid_setup_ = true;
++  }
++  else {
++    /* Try the offscreen EGL pbuffer path even when a native surface exists: on
++     * some emulators the native window cannot be used for GLES contexts. */
++    native_window_ = nullptr;
++    if (setDrawingContextType(context_type) == GHOST_kSuccess) {
++      valid_setup_ = true;
++    }
++  }
++}
++
++GHOST_WindowOHOS::~GHOST_WindowOHOS()
++{
++  setDrawingContextType(GHOST_kDrawingContextTypeNone);
++  invalidate();
++}
++
++bool GHOST_WindowOHOS::getValid() const
++{
++  return GHOST_Window::getValid() && valid_setup_;
++}
++
++void GHOST_WindowOHOS::setTitle(const char *title)
++{
++  title_ = title ? title : "";
++}
++
++std::string GHOST_WindowOHOS::getTitle() const
++{
++  return title_;
++}
++
++void GHOST_WindowOHOS::getWindowBounds(GHOST_Rect &bounds) const
++{
++  getClientBounds(bounds);
++}
++
++void GHOST_WindowOHOS::getClientBounds(GHOST_Rect &bounds) const
++{
++  bounds.l_ = left_;
++  bounds.t_ = top_;
++  bounds.r_ = left_ + int32_t(width_);
++  bounds.b_ = top_ + int32_t(height_);
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setClientWidth(uint32_t width)
++{
++  return setClientSize(width, height_);
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setClientHeight(uint32_t height)
++{
++  return setClientSize(width_, height);
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setClientSize(uint32_t width, uint32_t height)
++{
++  if (width == 0 || height == 0) {
++    return GHOST_kFailure;
++  }
++  if (width_ != width || height_ != height) {
++    width_ = width;
++    height_ = height;
++    invalidate();
++  }
++  return GHOST_kSuccess;
++}
++
++void GHOST_WindowOHOS::screenToClient(int32_t inX, int32_t inY, int32_t &outX, int32_t &outY) const
++{
++  outX = inX - left_;
++  outY = inY - top_;
++}
++
++void GHOST_WindowOHOS::clientToScreen(int32_t inX, int32_t inY, int32_t &outX, int32_t &outY) const
++{
++  outX = inX + left_;
++  outY = inY + top_;
++}
++
++GHOST_TWindowState GHOST_WindowOHOS::getState() const
++{
++  return state_;
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setState(GHOST_TWindowState state)
++{
++  state_ = state;
++  return GHOST_kSuccess;
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setOrder(GHOST_TWindowOrder /*order*/)
++{
++  return GHOST_kSuccess;
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::invalidate()
++{
++  invalid_ = true;
++  if (system_) {
++    system_->pushRedrawEvent(this);
++  }
++  return GHOST_kSuccess;
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::hasCursorShape(GHOST_TStandardCursor /*cursor_shape*/)
++{
++  /* Hardware cursor shapes are provided by ArkUI; GHOST may draw its own. */
++  return GHOST_kFailure;
++}
++
++void GHOST_WindowOHOS::onNativeSurfaceCreated(void *native_window, uint32_t width, uint32_t height)
++{
++  const bool window_changed = (native_window_ != native_window);
++  native_window_ = native_window;
++  if (width > 0) {
++    width_ = width;
++  }
++  if (height > 0) {
++    height_ = height;
++  }
++  const GHOST_TDrawingContextType type = getDrawingContextType();
++  if (type != GHOST_kDrawingContextTypeNone && (window_changed || !valid_setup_)) {
++    setDrawingContextType(GHOST_kDrawingContextTypeNone);
++    valid_setup_ = (setDrawingContextType(type) == GHOST_kSuccess);
++  }
++  invalidate();
++}
++
++void GHOST_WindowOHOS::onNativeSurfaceChanged(uint32_t width, uint32_t height)
++{
++  if (width == 0 || height == 0) {
++    return;
++  }
++  width_ = width;
++  height_ = height;
++  invalidate();
++}
++
++void GHOST_WindowOHOS::onNativeSurfaceDestroyed()
++{
++  native_window_ = nullptr;
++  const GHOST_TDrawingContextType type = getDrawingContextType();
++  if (type != GHOST_kDrawingContextTypeNone) {
++    /* Release the EGL window surface tied to the destroyed native window. */
++    setDrawingContextType(GHOST_kDrawingContextTypeNone);
++  }
++}
++
++GHOST_Context *GHOST_WindowOHOS::newDrawingContext(GHOST_TDrawingContextType type)
++{
++  switch (type) {
++#ifdef WITH_OPENGL_BACKEND
++    case GHOST_kDrawingContextTypeOpenGL: {
++      /* Try GLES 3.2, 3.1, 3.0 and finally 2.0. */
++      for (int minor = 2; minor >= 0; --minor) {
++        GHOST_Context *context = new GHOST_ContextEGL(
++            system_,
++            want_context_params_,
++            EGLNativeWindowType(native_window_),
++            EGL_DEFAULT_DISPLAY,
++            0, /* No profile mask for GLES. */
++            3,
++            minor,
++            GHOST_OPENGL_EGL_CONTEXT_FLAGS,
++            GHOST_OPENGL_EGL_RESET_NOTIFICATION_STRATEGY,
++            EGL_OPENGL_ES_API);
++        if (context->initializeDrawingContext()) {
++          return context;
++        }
++        delete context;
++      }
++      /* Last resort: GLES 2.0. */
++      {
++        GHOST_Context *context = new GHOST_ContextEGL(
++            system_,
++            want_context_params_,
++            EGLNativeWindowType(native_window_),
++            EGL_DEFAULT_DISPLAY,
++            0,
++            2,
++            0,
++            GHOST_OPENGL_EGL_CONTEXT_FLAGS,
++            GHOST_OPENGL_EGL_RESET_NOTIFICATION_STRATEGY,
++            EGL_OPENGL_ES_API);
++        if (context->initializeDrawingContext()) {
++          return context;
++        }
++        delete context;
++      }
++      return nullptr;
++    }
++#endif
++    default:
++      return nullptr;
++  }
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setWindowCursorVisibility(bool /*visible*/)
++{
++  /* Cursor visibility is controlled by ArkUI (mouse pointer on XComponent). */
++  return GHOST_kSuccess;
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setWindowCursorShape(GHOST_TStandardCursor /*shape*/)
++{
++  return GHOST_kSuccess;
++}
++
++GHOST_TSuccess GHOST_WindowOHOS::setWindowCustomCursorShape(const uint8_t * /*bitmap*/,
++                                                             const uint8_t * /*mask*/,
++                                                             const int /*size*/[2],
++                                                             const int /*hot_spot*/[2],
++                                                             bool /*can_invert_color*/)
++{
++  return GHOST_kFailure;
++}
+diff --git a/intern/ghost/intern/GHOST_WindowOHOS.hh b/intern/ghost/intern/GHOST_WindowOHOS.hh
+new file mode 100755
+index 00000000..f93f94e8
+--- /dev/null
++++ b/intern/ghost/intern/GHOST_WindowOHOS.hh
+@@ -0,0 +1,109 @@
++/* SPDX-FileCopyrightText: 2026 Blender Authors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later */
++
++/** \file
++ * \ingroup GHOST
++ * Declaration of GHOST_WindowOHOS class.
++ *
++ * Native OpenHarmony window backend. The window is backed by the
++ * `OHNativeWindow*` handed over by ArkUI's XComponent; EGL (GLES 3.x) draws
++ * directly into that surface through `GHOST_ContextEGL`. When no native
++ * surface is available yet (or the app runs without ArkUI, e.g. background
++ * mode), the window falls back to an EGL pbuffer surface.
++ */
++
++#pragma once
++
++#include "../GHOST_Types.hh"
++#include "GHOST_Window.hh"
++
++#include <string>
++
++class GHOST_SystemOHOS;
++
++class GHOST_WindowOHOS : public GHOST_Window {
++ public:
++  GHOST_WindowOHOS(GHOST_SystemOHOS *system,
++                   const char *title,
++                   int32_t left,
++                   int32_t top,
++                   uint32_t width,
++                   uint32_t height,
++                   GHOST_TWindowState state,
++                   GHOST_TDrawingContextType context_type,
++                   const GHOST_ContextParams &context_params,
++                   void *native_window,
++                   const bool exclusive = false);
++
++  ~GHOST_WindowOHOS() override;
++
++  /** \copydoc #GHOST_IWindow::getValid */
++  bool getValid() const override;
++
++  void setTitle(const char *title) override;
++  std::string getTitle() const override;
++
++  void getWindowBounds(GHOST_Rect &bounds) const override;
++  void getClientBounds(GHOST_Rect &bounds) const override;
++
++  GHOST_TSuccess setClientWidth(uint32_t width) override;
++  GHOST_TSuccess setClientHeight(uint32_t height) override;
++  GHOST_TSuccess setClientSize(uint32_t width, uint32_t height) override;
++
++  void screenToClient(int32_t inX, int32_t inY, int32_t &outX, int32_t &outY) const override;
++  void clientToScreen(int32_t inX, int32_t inY, int32_t &outX, int32_t &outY) const override;
++
++  GHOST_TWindowState getState() const override;
++  GHOST_TSuccess setState(GHOST_TWindowState state) override;
++  GHOST_TSuccess setOrder(GHOST_TWindowOrder order) override;
++  GHOST_TSuccess invalidate() override;
++
++  GHOST_TSuccess hasCursorShape(GHOST_TStandardCursor cursor_shape) override;
++
++  /** \name OHOS native surface hand-off
++   * \{ */
++  /** Attach a new `OHNativeWindow*` (from XComponent) and recreate the EGL surface. */
++  void onNativeSurfaceCreated(void *native_window, uint32_t width, uint32_t height);
++  /** Resize the native surface / update client bounds. */
++  void onNativeSurfaceChanged(uint32_t width, uint32_t height);
++  /** Detach the native surface (XComponent destroyed); drop the EGL window surface. */
++  void onNativeSurfaceDestroyed();
++
++  void *getOHNativeWindow() const
++  {
++    return native_window_;
++  }
++  uint32_t getWidth() const
++  {
++    return width_;
++  }
++  uint32_t getHeight() const
++  {
++    return height_;
++  }
++  /** \{ */
++
++ protected:
++  GHOST_Context *newDrawingContext(GHOST_TDrawingContextType type) override;
++
++  GHOST_TSuccess setWindowCursorVisibility(bool visible) override;
++  GHOST_TSuccess setWindowCursorShape(GHOST_TStandardCursor shape) override;
++  GHOST_TSuccess setWindowCustomCursorShape(const uint8_t *bitmap,
++                                            const uint8_t *mask,
++                                            const int size[2],
++                                            const int hot_spot[2],
++                                            bool can_invert_color) override;
++
++ private:
++  GHOST_SystemOHOS *system_;
++  void *native_window_;
++  std::string title_;
++  uint32_t width_;
++  uint32_t height_;
++  int32_t left_;
++  int32_t top_;
++  GHOST_TWindowState state_;
++  bool valid_setup_;
++  bool invalid_;
++};
+diff --git a/source/blender/blenkernel/BKE_node_socket_value.hh b/source/blender/blenkernel/BKE_node_socket_value.hh
+index 9a9374ed..5b1cac5f 100644
+--- a/source/blender/blenkernel/BKE_node_socket_value.hh
++++ b/source/blender/blenkernel/BKE_node_socket_value.hh
+@@ -302,7 +302,7 @@ template<typename T> inline const T *SocketValueVariant::get_if() const
+   }
+   if (info.is_interpretable_as(requested_type, value_)) {
+     if constexpr (detail::has_generic_type<T>) {
+-      using GenericT = T::generic_type;
++      using GenericT = typename T::generic_type;
+       return reinterpret_cast<const T *>(&value_.get<GenericT>());
+     }
+     else {
+diff --git a/source/blender/blenlib/BLI_ustring.hh b/source/blender/blenlib/BLI_ustring.hh
+index daeb1f84..34dca938 100644
+--- a/source/blender/blenlib/BLI_ustring.hh
++++ b/source/blender/blenlib/BLI_ustring.hh
+@@ -50,7 +50,7 @@ const blender::detail::UStringEntry &ustring_ensure_entry(const char *str);
+  */
+ class UString {
+  public:
+-#if defined(_MSC_VER) && !defined(NDEBUG)
++#if (defined(_MSC_VER) && !defined(NDEBUG)) || defined(__OHOS__)
+   /* MSVC's extended STL checks do something to std::string where you can't have a global constexpr
+    * without it causing a build error this only happens in debug builds, for details see :
+    * https://github.com/microsoft/STL/issues/4427 */
+diff --git a/source/blender/blenlib/intern/kdtree.cc b/source/blender/blenlib/intern/kdtree.cc
+index 5b4eca5e..7d217956 100644
+--- a/source/blender/blenlib/intern/kdtree.cc
++++ b/source/blender/blenlib/intern/kdtree.cc
+@@ -131,7 +131,7 @@ template<typename T> class TreeBuilder {
+     Node *allocate(const int num)
+     {
+       if (used + num > batch.size()) {
+-        this->batch = this->allocator->allocate_array<Node>(batch_size);
++        this->batch = this->allocator->template allocate_array<Node>(batch_size);
+         this->used = 0;
+         /* Only the first batch is sized for the tree, the rest are full size. */
+         this->batch_size = BATCH_SIZE_MAX;
+diff --git a/source/blender/makesrna/intern/rna_path.cc b/source/blender/makesrna/intern/rna_path.cc
+index 77c53088..fd9a5dc5 100644
+--- a/source/blender/makesrna/intern/rna_path.cc
++++ b/source/blender/makesrna/intern/rna_path.cc
+@@ -210,14 +210,14 @@ std::optional<ParsedRNAPath<N>> ParsedRNAPath<N>::from_string(const StringRefNul
+         return std::nullopt;
+       }
+       if (quoted) {
+-        parsed->items.append(rna_path::LookupKey(UString(token)));
++        parsed->items.append(rna_path::LookupKey{UString(token)});
+       }
+       else {
+         const int64_t index = atoi(token);
+         if (index == 0 && (token[0] != '0' || token[1] != '\0')) {
+           return std::nullopt;
+         }
+-        parsed->items.append(rna_path::LookupIndex(index));
++        parsed->items.append(rna_path::LookupIndex{index});
+       }
+       if (buffer != token) {
+         MEM_delete(token);
+@@ -229,7 +229,7 @@ std::optional<ParsedRNAPath<N>> ParsedRNAPath<N>::from_string(const StringRefNul
+       if (!token) {
+         return std::nullopt;
+       }
+-      parsed->items.append(rna_path::Member(UString(token)));
++      parsed->items.append(rna_path::Member{UString(token)});
+       if (buffer != token) {
+         MEM_delete(token);
+       }

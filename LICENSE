@@ -1,0 +1,6 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+The patches, build scripts and documentation in this repository are provided
+under the GNU General Public License v2.0 or later, matching Blender's own
+license. See https://www.gnu.org/licenses/old-licenses/gpl-2.0.html or the
+upstream Blender `COPYING` file.
