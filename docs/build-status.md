@@ -136,9 +136,9 @@ stopped only when the NAPI glue was added separately; `bf_blenlib`,
 
 Honest scope boundaries — none of these are claimed as working:
 
-1. **No `libblender.so`, no executable, no `.hap`.** Only static archives and
-   object files were produced. Linking the final shared library was not
-   attempted.
+1. **No `libblender.so` / full application.** Only static archives are linked
+   (into the NAPI module of the signed `.hap` — see section 6). The full
+   `libblender.so` (window manager, screen, GPU, BKE, editors) is not built.
 2. **OpenImageIO and OpenColorIO are not cross-built for musl.** They are
    required by Blender's full build (`imbuf`, colour management, GPU shader
    data). Placeholder targets let core libraries configure and compile, but
@@ -160,11 +160,12 @@ Honest scope boundaries — none of these are claimed as working:
    Audaspace, libsndfile, Haru, Potrace, TBB, GMP, Libmv, Freestyle** are
    disabled. Wavelet/Forrest-heavy and Fortran dependencies are out of scope
    for this milestone.
-7. **Runtime not tested on a device/emulator.** The XComponent hand-off, EGL
-   surface creation, input mapping and `.hap` packaging/signing with
-   `hvigor` remain unverified at runtime. `GHOST_OHOS_NAPI.cc` was
-   compile-checked (ELF64 AArch64 object) but not linked into a NAPI module
-   nor loaded by ArkUI.
+7. **Runtime not tested on a device/emulator.** The `.hap` is built, signed and
+   statically verified (`verify-app success`, ELF64 AArch64, dynamic symbols,
+   `DT_NEEDED` audit — see section 6), but has not been installed or run on a
+   device/emulator. `GHOST_OHOS_NAPI.cc` is not used by the `.hap`; the NAPI
+   glue in `harmony/entry/src/main/cpp/napi_init.cpp` links `GHOST_ContextEGL`
+   and the `GHOST_OHOS_*` bridge functions directly.
 8. **LFS datafiles** (`startup.blend`, icons, etc.) were not fetched; the
    configure LFS guard is skipped for OHOS compile probes. Packaging needs
    `git lfs pull` or datafiles from Blender's release mirrors.
@@ -220,3 +221,162 @@ Honest scope boundaries — none of these are claimed as working:
     `libbf_dna.a` 461,870 bytes (5 objects), `GHOST_OHOS_NAPI.o` 7,496 bytes.
 - Workflow artifacts are retained for 90 days under each run (`blender-ohos-musl-deps-v1`,
   `blender-ohos-core-libs`).
+
+## 6. Signed OpenHarmony `.hap` — release `v5.3.0-alpha-ohos-core1` (2026-12-25)
+
+Workflow: `.github/workflows/build-blender-hap.yml` (run <https://github.com/tzhazuma/blender-harmonyos/actions/runs/51638726451>,
+**success**). Release: <https://github.com/tzhazuma/blender-harmonyos/releases/tag/v5.3.0-alpha-ohos-core1>.
+
+### 6.1 Release assets
+
+| Asset | Size (bytes) | SHA-256 |
+| --- | --- | --- |
+| `blender-ohos-5.3.0-alpha-arm64.hap` | 2,186,133 | `888203fc9ca9b5c1b6926585e09ddb21bebf7bfbd5ac0b1b10046bbe83dd5adb` |
+| `SHA256SUMS.txt` | 101 | `86c49c65c9101556bfe4233a05c01aba5ceb3349554d150d47f09ddfabac81e4` |
+| `build-summary.md` | 4,663 | `de95da07603891316b4cea5913a19939d303356283638ecfc1e3e716cfddc588` |
+| `so-symbol-audit.txt` | 1,989 | `a17b39d99062b41889331f1fb0da00730dc475b19b64f2c42e8312d40235e7a1` |
+| `so-symbol-audit.json` | 989 | `2f82fe13a3c3abe81c66f4f4d89a4b57a0c951d8a61ce52afa98e74ddab8e599` |
+| `blender-symbols.txt` | 705 | `552f5119d043cf13b2d6b2f42089e4f9df5bb5337a0e65cb4aaeeea65b7412b1` |
+| `symbol-stats.txt` | 121 | `86c030a895b7508e5ef586cafa1b20a8326750cf05c94f54623413bdefc303fe` |
+| `hap-contents.txt` | 775 | `b558d6e2429cb911c6f3b067b06efb4c86b3a8317769d25ee6cf9af1f120bd9b` |
+| `elf-verification.txt` | 221 | `3f38d5360460492fb8c16466522585109c8b56dd1f558c42dd01fa62c8e7ea0a` |
+
+### 6.2 How it is built (CI, `ubuntu-latest`, 240 min timeout)
+
+1. `scripts/setup_ohos_toolchain.py --root .ohos-toolchain`: downloads the
+   OpenHarmony 5.0.0 Release SDK (sha256-verified) + command-line-tools
+   `5.0.11.100`, lays out `ohos-sdk/12/{native,ets,js,toolchains,previewer}`
+   and `command-line-tools/bin/hvigorw`; the cache keeps only `unpacked/` +
+   `command-line-tools/` + symlinks (~4 GB instead of ~9 GB).
+2. `actions/setup-node@v4` (Node 22), `actions/setup-java@v4` (Temurin 21),
+   host deps + ccache (`blender-ohos-ccache-v1-` cache family, shared with the
+   core workflow).
+3. Downloads `blender-ohos-musl-deps-v1.tar.xz` from release `ohos-deps-v1`
+   (+ `sha256sum -c`; falls back to `scripts/build_deps_ohos.sh`).
+4. Downloads Blender `android` branch commit `2ca6aa7b...` tarball and applies
+   `patches/blender-android-ohos-ghost.patch`.
+5. `scripts/configure_blender_ohos.sh` with `OHOS_NDK_ROOT=<sdk>/12/native`,
+   then `ninja host_tools` and
+   `ninja bf_blenlib bf_intern_ghost bf_dna bf_intern_clog bf_intern_guardedalloc bf_intern_memutil`.
+6. Stages the six `libbf_*.a` archives into `harmony/entry/src/main/cpp/prebuilt/`
+   (gitignored), writes `paths.cmake` (gitignored), copies
+   `sdk/12/native/llvm/lib/aarch64-linux-ohos/libc++_shared.so` into
+   `harmony/entry/libs/arm64-v8a/` (gitignored) and `sdk.dir` into
+   `harmony/local.properties`.
+7. `bash command-line-tools/bin/hvigorw assembleHap --mode module -p product=default --no-daemon`
+   → `BuildNativeWithCmake` + `BuildNativeWithNinja` (links
+   `libblender_harmony.so` with `-Wl,--start-group ... -Wl,--end-group`,
+   `-fno-lto`, `-Wl,--no-undefined`), `CompileArkTS` (`ets/modules.abc`),
+   `PackageHap` (`entry-default-unsigned.hap`), `DoNativeStrip`.
+8. `scripts/ohos_sign.py` with `sdk/12/toolchains/lib/hap-sign-tool.jar` (Java 21)
+   and `signing/` debug materials → signed HAP + `verify-app success`.
+9. Unpacks the signed HAP and audits: `ets/modules.abc` + `module.json` present;
+   both `libs/arm64-v8a/*.so` are ELF64 AArch64 (`llvm-readelf -h`,
+   `scripts/verify_elf.py`); Blender symbols exist in `.dynsym`
+   (`llvm-nm -D -C`); `scripts/verify_so_symbols.py` checks `DT_NEEDED`
+   (packaged or sysroot stub) and strong undefined symbols (all resolved);
+   writes `SHA256SUMS.txt` + `build-summary.md`; uploads artifacts and publishes
+   the Release.
+
+### 6.3 `.hap` contents (from `hap-contents.txt`)
+
+| Entry | Bytes |
+| --- | --- |
+| `ets/modules.abc` | 31,304 |
+| `libs/arm64-v8a/libblender_harmony.so` | 764,848 |
+| `libs/arm64-v8a/libc++_shared.so` | 1,262,104 |
+| `ets/sourceMaps.map` | 10,255 |
+| `module.json` | 1,268 |
+| `pack.info` | 572 |
+| `resources.index` | 689 |
+| `resources/base/media/app_icon.png` | 157 |
+| `resources/base/profile/main_pages.json` | 23 |
+| `rpcid.sc` | 57,094 |
+
+Bundle `org.blender.harmonyos` / versionName `5.3.0-alpha` / versionCode
+`105030001` / min API 12.
+
+### 6.4 Blender code linked and driven from ArkUI
+
+Static archives linked into `libblender_harmony.so` (built on the runner):
+
+- `libbf_blenlib.a` — BLI math/geometry: `meshintersect::delaunay_2d_calc<double>`
+  (2D constrained Delaunay triangulation), `noise::perlin` and
+  `noise::perlin_fbm` (procedural height field), `BLI_convexhull_2d`, plus
+  their transitive BLI dependencies (160 `BLI_` dynamic symbols).
+- `libbf_intern_ghost.a` — `GHOST_ContextEGL` (EGL/GLES 3 context creation,
+  activation, `swapBufferRelease`) and the OHOS bridge C ABI
+  (`GHOST_OHOS_surface_created/changed/destroyed`, `GHOST_OHOS_request_redraw`,
+  `GHOST_OHOS_get_native_window`, `GHOST_OHOS_map_keycode`, ...; 64 `GHOST_`
+  dynamic symbols).
+- `libbf_dna.a`, `libbf_intern_clog.a`, `libbf_intern_guardedalloc.a`,
+  `libbf_intern_memutil.a` (DNA layouts, logging, guarded allocator, memory
+  utilities) + `libfmt.a`, `libz.a`, `libzstd.a` from `ohos-deps-v1`.
+
+C ABI exported by the NAPI `.so` (default visibility, present in `.dynsym`):
+`blender_version`, `blender_generate_terrain`, `blender_orbit`, `blender_zoom`,
+`blender_reset_camera`, `blender_set_wireframe`, `blender_render_frame`,
+`blender_status_json`, `blender_map_keycode`.
+
+NAPI module exports (`Init`): `version`, `generateTerrain`, `orbit`, `zoom`,
+`resetCamera`, `setWireframe`, `renderFrame`, `status`, `mapKeycode`.
+
+ArkUI UI (`harmony/entry/src/main/ets/pages/Index.ets`): full-screen
+`XComponent` (`id: blender_surface`, `type: SURFACE`, `libraryname: blender_harmony`)
+with overlay: `Res` (8–56 step 4), `Height` (0.2–2.0), `Seed` (1–48) sliders,
+`Generate`, `Wire: ON/OFF`, `Reset view` buttons, FPS + GL renderer string +
+mesh stats (verts / tris / hull2d / area / gen ms) + GHOST surface state.
+Touch: one-finger orbit, two-finger pinch zoom; 16 ms timer drives
+`renderFrame()`.
+
+### 6.5 Verification evidence
+
+Local re-download of the Release asset into
+`/home/azuma/harmonyos/work/verify-bl-hap/`:
+
+- **sha256**: `sha256sum blender-ohos-5.3.0-alpha-arm64.hap` =
+  `888203fc9ca9b5c1b6926585e09ddb21bebf7bfbd5ac0b1b10046bbe83dd5adb` == GitHub API asset digest (`sha256:888203fc9ca9b5c1b6926585e09ddb21bebf7bfbd5ac0b1b10046bbe83dd5adb`)
+  == `SHA256SUMS.txt`.
+- **Signature**: `java -jar .../hap-sign-tool.jar verify-app -inFile ... -outCertChain verify-chain.cer -outProfile verify-profile.p7b`
+  (OpenJDK 21.0.13.1) → `Digest verify result: true`, `verify: Verify success`,
+  `verify-app success`, rc 0.
+- **ELF**: `llvm-readelf -h` → `ELF64`, `DYN (Shared object file)`, `AArch64`
+  for `libblender_harmony.so` (764,848 bytes) and `libc++_shared.so`
+  (1,262,104 bytes); `scripts/verify_elf.py` `files=2 elf_members=2 bad=0`.
+- **Blender dynamic symbols** (`llvm-nm -D -C`): 1,248 lines; `BLI_` 160,
+  `GHOST_` 64 (`BLI_`+`GHOST_` = 224), `delaunay_2d` 1, `noise::perlin` 28,
+  `convexhull` 2; includes
+  `blender::meshintersect::delaunay_2d_calc<double>`,
+  `blender::BLI_convexhull_2d(blender::Span<...>, int*)`,
+  `blender::noise::perlin(...)`,
+  `GHOST_ContextEGL::initializeDrawingContext()`,
+  `GHOST_OHOS_surface_created`, `GHOST_OHOS_surface_created_from_id`, and all
+  `blender_*` C ABI functions.
+- **`DT_NEEDED` / undefined-symbol closure** (`scripts/verify_so_symbols.py`):
+  8/8 NEEDED libs found — `libace_napi.z.so`, `libace_ndk.z.so`,
+  `libnative_window.so`, `libhilog_ndk.z.so`, `libEGL.so`, `libGLESv3.so`,
+  `libc.so` in the OHOS sysroot stubs, and `libc++_shared.so` packaged in
+  `libs/arm64-v8a/`; 220/220 strong undefined symbols resolved (0 unresolved);
+  4 weak undefined, 3 unresolved (`__at_fini`, `__deregister_frame_info`,
+  `__register_frame_info` — weak runtime hooks, allowed).
+
+CI additionally verified the same checks before upload (`so-symbol-audit.txt`,
+`symbol-stats.txt`, `blender-symbols.txt`, `elf-verification.txt` are Release
+assets + workflow artifacts).
+
+### 6.6 Honest limits
+
+- The `.hap` embeds Blender's **core geometry/math libraries and the GHOST OHOS
+  backend** (`GHOST_ContextEGL` + `GHOST_OHOS_*` bridge), not the full Blender
+  application: no Python embedding, no `bf_gpu`/EEVEE/Cycles, no
+  `libblender.so`, no `.blend` file I/O, no BKE/editors/window-manager, and
+  the full `GHOST_SystemOHOS`/`GHOST_WindowOHOS` event loop is not instantiated
+  (only the bridge functions + `GHOST_ContextEGL` are linked).
+- **Not run on a physical device or emulator.** Installation, EGL surface
+  creation on a real `OHNativeWindow`, touch input, and rendering are
+  unverified at runtime.
+- Signed with **public OpenHarmony debug materials**; commercial HarmonyOS
+  NEXT retail devices require a Huawei developer profile/certificate.
+- The packaged NAPI `.so` is stripped by hvigor (`DoNativeStrip`), so symbol
+  evidence comes from `.dynsym` (the unstripped local link probe had 2,000
+  symbols total with the same `BLI_`/`GHOST_` functions).
