@@ -1,0 +1,353 @@
+name: Build Blender OHOS .hap (cross-compiled Blender + ArkUI, signed)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag that receives the signed .hap + SHA256SUMS.txt + build-summary.md"
+        default: "v5.3.0-alpha-ohos-core1"
+        type: string
+      publish_release:
+        description: "Publish the signed .hap to a GitHub Release"
+        default: "true"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: blender-harmonyos-hap
+  cancel-in-progress: false
+
+env:
+  TC_ROOT: ${{ github.workspace }}/.ohos-toolchain
+  BLENDER_COMMIT: 2ca6aa7b2800179e5e80ceff261168b274265e7a
+  DEPS_TARBALL: blender-ohos-musl-deps-v1.tar.xz
+  DEPS_TAG: ohos-deps-v1
+  APP_VERSION_NAME: 5.3.0-alpha
+  APP_VERSION_CODE: "105030001"
+  BUNDLE_NAME: org.blender.harmonyos
+  HAP_ASSET: blender-ohos-5.3.0-alpha-arm64.hap
+
+jobs:
+  hap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Restore OpenHarmony SDK + CLT cache
+        id: tc_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-clt-5.0.11.100-v1-lite
+
+      - name: Set up OpenHarmony SDK (API 12) + command-line-tools (hvigor)
+        run: python3 scripts/setup_ohos_toolchain.py --root "$TC_ROOT" --workers 16
+
+      - name: Save OpenHarmony SDK + CLT cache
+        if: steps.tc_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.TC_ROOT }}
+          key: ohos-sdk-5.0.0.71-clt-5.0.11.100-v1-lite
+
+      - name: Install host build dependencies and ccache
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ccache patch xz-utils zip unzip \
+            libjpeg-dev libpng-dev zlib1g-dev libzstd-dev libfreetype-dev \
+            libbrotli-dev libfmt-dev libeigen3-dev libexpat1-dev
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: blender-ohos-ccache-v1-${{ github.sha }}
+          restore-keys: |
+            blender-ohos-ccache-v1-
+
+      - name: Fetch OHOS musl deps release asset (build from source as fallback)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/deps-dl" "$RUNNER_TEMP/ohos-deps"
+          ok=0
+          if gh release download "$DEPS_TAG" -R "$GITHUB_REPOSITORY" \
+              -p "$DEPS_TARBALL" -p SHA256SUMS.txt -D "$RUNNER_TEMP/deps-dl" --clobber; then
+            (cd "$RUNNER_TEMP/deps-dl" && sha256sum -c --ignore-missing SHA256SUMS.txt) && ok=1 || ok=0
+          fi
+          if [ "$ok" = "1" ]; then
+            tar -xJf "$RUNNER_TEMP/deps-dl/$DEPS_TARBALL" -C "$RUNNER_TEMP/ohos-deps"
+          else
+            echo "deps release asset unavailable; cross-building dependencies from source"
+            OHOS_NDK_ROOT="$TC_ROOT/ohos-sdk/12/native" \
+            OHOS_DEPS_WORK="$RUNNER_TEMP/ohos-deps" \
+            OHOS_DEPS_PREFIX="$RUNNER_TEMP/ohos-deps/prefix" \
+            OHOS_DEPS_DIST="$RUNNER_TEMP/ohos-deps/dist" \
+            JOBS=4 bash scripts/build_deps_ohos.sh
+          fi
+          test -d "$RUNNER_TEMP/ohos-deps/prefix/zlib"
+          test -f "$RUNNER_TEMP/ohos-deps/prefix/MANIFEST.tsv"
+          test -f "$RUNNER_TEMP/ohos-deps/prefix/fmt/lib/libfmt.a"
+
+      - name: Fetch Blender android branch at pinned commit
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/blender-src"
+          curl -fL --retry 5 --retry-delay 3 \
+            "https://codeload.github.com/blender/blender/tar.gz/${BLENDER_COMMIT}" \
+            -o "$RUNNER_TEMP/blender.tar.gz"
+          tar -xzf "$RUNNER_TEMP/blender.tar.gz" -C "$RUNNER_TEMP/blender-src" --strip-components=1
+          test -f "$RUNNER_TEMP/blender-src/CMakeLists.txt"
+          test -f "$RUNNER_TEMP/blender-src/intern/ghost/CMakeLists.txt"
+
+      - name: Apply GHOST OHOS patch
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/blender-src"
+          patch -p1 --forward < "$GITHUB_WORKSPACE/patches/blender-android-ohos-ghost.patch"
+          test -f intern/ghost/intern/GHOST_SystemOHOS.cc
+          test -f intern/ghost/intern/GHOST_WindowOHOS.cc
+          test -f intern/ghost/intern/GHOST_OHOS_bridge.h
+          test -f intern/ghost/intern/GHOST_ContextEGL.hh
+
+      - name: Configure Blender for OHOS (Clang 15, musl sysroot, staged deps)
+        env:
+          OHOS_NDK_ROOT: ${{ env.TC_ROOT }}/ohos-sdk/12/native
+          CCACHE_DIR: /home/runner/.cache/ccache
+        run: |
+          set -euo pipefail
+          bash scripts/configure_blender_ohos.sh \
+            "$RUNNER_TEMP/blender-src" "$RUNNER_TEMP/blender-build" "$RUNNER_TEMP/ohos-deps/prefix" \
+            > "$RUNNER_TEMP/configure.log" 2>&1 || { tail -80 "$RUNNER_TEMP/configure.log"; exit 1; }
+          tail -20 "$RUNNER_TEMP/configure.log"
+
+      - name: Build host codegen tools (makesdna, makesrna, datatoc, shader_tool, msgfmt)
+        env:
+          CCACHE_DIR: /home/runner/.cache/ccache
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/blender-build"
+          ninja -j 4 host_tools > "$RUNNER_TEMP/host-tools.log" 2>&1 || { tail -80 "$RUNNER_TEMP/host-tools.log"; exit 1; }
+          tail -5 "$RUNNER_TEMP/host-tools.log"
+
+      - name: Build Blender archives linked by the NAPI bridge (blenlib + GHOST + DNA + intern)
+        env:
+          CCACHE_DIR: /home/runner/.cache/ccache
+          CCACHE_MAXSIZE: 3G
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/blender-build"
+          set +e
+          ninja -k 0 -j 4 bf_blenlib bf_intern_ghost bf_dna bf_intern_clog \
+            bf_intern_guardedalloc bf_intern_memutil > "$RUNNER_TEMP/core-build.log" 2>&1
+          rc=$?
+          set -e
+          grep -E "error:|FAILED:" "$RUNNER_TEMP/core-build.log" | head -40 || true
+          tail -8 "$RUNNER_TEMP/core-build.log"
+          echo "ninja_rc=$rc"
+          ls -la lib/libbf_blenlib.a lib/libbf_intern_ghost.a lib/libbf_dna.a \
+            lib/libbf_intern_clog.a lib/libbf_intern_guardedalloc.a lib/libbf_intern_memutil.a
+          exit "$rc"
+
+      - name: Stage Blender archives + paths.cmake for the harmony ArkUI project
+        run: |
+          set -euo pipefail
+          B="$RUNNER_TEMP/blender-build/lib"
+          CPP="$GITHUB_WORKSPACE/harmony/entry/src/main/cpp"
+          mkdir -p "$CPP/prebuilt"
+          cp "$B/libbf_blenlib.a" "$B/libbf_intern_ghost.a" "$B/libbf_dna.a" \
+             "$B/libbf_intern_clog.a" "$B/libbf_intern_guardedalloc.a" "$B/libbf_intern_memutil.a" \
+             "$CPP/prebuilt/"
+          {
+            echo "set(BLENDER_SRC \"$RUNNER_TEMP/blender-src\")"
+            echo "set(BLENDER_LIBS_DIR \"$CPP/prebuilt\")"
+            echo "set(BLENDER_DEPS_DIR \"$RUNNER_TEMP/ohos-deps/prefix\")"
+          } > "$CPP/paths.cmake"
+          cat "$CPP/paths.cmake"
+          ls -la "$CPP/prebuilt/"
+
+      - name: Build unsigned .hap with hvigor (ArkTS UI + native Blender NAPI .so)
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+          CLT_DIR: ${{ env.TC_ROOT }}/command-line-tools
+        run: |
+          set -euo pipefail
+          export OHOS_BASE_SDK_HOME="$SDK_DIR"
+          export DEVECO_SDK_HOME="$SDK_DIR"
+          export DEVECO_NODE_HOME="$(dirname "$(dirname "$(command -v node)")")"
+          export NODE_HOME="$DEVECO_NODE_HOME"
+          echo "sdk.dir=$SDK_DIR" > harmony/local.properties
+          mkdir -p harmony/entry/libs/arm64-v8a
+          cp "$SDK_DIR/12/native/llvm/lib/aarch64-linux-ohos/libc++_shared.so" harmony/entry/libs/arm64-v8a/
+          cd harmony
+          set +e
+          bash "$CLT_DIR/bin/hvigorw" assembleHap --mode module -p product=default --no-daemon \
+            > "$RUNNER_TEMP/hvigor.log" 2>&1
+          rc=$?
+          set -e
+          tail -25 "$RUNNER_TEMP/hvigor.log"
+          if [ "$rc" -ne 0 ]; then
+            echo "== hvigor errors =="
+            grep -n -E "ERROR|error:|FAILED|Error:|undefined reference|ld\.lld" "$RUNNER_TEMP/hvigor.log" | head -60 || true
+            exit "$rc"
+          fi
+          ls -la entry/build/default/outputs/default/
+          find entry/build/default/outputs/default -name '*.hap'
+
+      - name: Sign, verify and audit the .hap
+        env:
+          SDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk
+          NDK_DIR: ${{ env.TC_ROOT }}/ohos-sdk/12/native
+          RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v5.3.0-alpha-ohos-core1' }}
+        run: |
+          set -euo pipefail
+          DIST="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$DIST"
+          U="$GITHUB_WORKSPACE/harmony/entry/build/default/outputs/default/entry-default-unsigned.hap"
+          test -f "$U"
+          O="$DIST/$HAP_ASSET"
+          python3 scripts/ohos_sign.py \
+            --unsigned "$U" --out "$O" \
+            --bundle "$BUNDLE_NAME" \
+            --version-name "$APP_VERSION_NAME" --version-code "$APP_VERSION_CODE" \
+            --min-api 12 \
+            --jar "$SDK_DIR/12/toolchains/lib/hap-sign-tool.jar" \
+            --work "$DIST/sign-work"
+
+          echo "== .hap contents (filtered) =="
+          unzip -l "$O" | tee "$DIST/hap-contents.txt" | grep -E "modules\.abc|libs/arm64-v8a|module\.json|resources\.index|\.abc" || true
+
+          rm -rf "$DIST/extract" && mkdir -p "$DIST/extract"
+          unzip -q -o "$O" -d "$DIST/extract"
+          test -f "$DIST/extract/ets/modules.abc"
+          test -f "$DIST/extract/module.json"
+          ls -la "$DIST/extract/libs/arm64-v8a/"
+          SO="$DIST/extract/libs/arm64-v8a/libblender_harmony.so"
+          CXXSO="$DIST/extract/libs/arm64-v8a/libc++_shared.so"
+          test -f "$SO"
+          test -f "$CXXSO"
+
+          NM="$NDK_DIR/llvm/bin/llvm-nm"
+          READELF="$NDK_DIR/llvm/bin/llvm-readelf"
+          for f in "$SO" "$CXXSO"; do
+            echo "--- $f"
+            "$READELF" -h "$f" | grep -E "Class:|Machine:|Type:"
+            "$READELF" -h "$f" | grep -q "ELF64"
+            "$READELF" -h "$f" | grep -q "AArch64"
+          done
+          python3 scripts/verify_elf.py "$SO" "$CXXSO" | tee "$DIST/elf-verification.txt"
+
+          echo "== Blender symbol counts in packaged libblender_harmony.so =="
+          "$NM" -C "$SO" | wc -l | tee "$DIST/symbol-stats.txt"
+          echo "BLI_: $("$NM" -C "$SO" | grep -c 'BLI_' || true)" | tee -a "$DIST/symbol-stats.txt"
+          echo "GHOST_: $("$NM" -C "$SO" | grep -c 'GHOST_' || true)" | tee -a "$DIST/symbol-stats.txt"
+          echo "delaunay_2d: $("$NM" -C "$SO" | grep -c 'delaunay_2d' || true)" | tee -a "$DIST/symbol-stats.txt"
+          echo "noise::perlin: $("$NM" -C "$SO" | grep -c 'noise::perlin' || true)" | tee -a "$DIST/symbol-stats.txt"
+          echo "convexhull: $("$NM" -C "$SO" | grep -c 'convexhull' || true)" | tee -a "$DIST/symbol-stats.txt"
+          echo "== key Blender symbols =="
+          "$NM" -C "$SO" | grep -E "delaunay_2d_calc<double>|noise::perlin\(|BLI_convexhull_2d\(|GHOST_ContextEGL::initializeDrawingContext|GHOST_OHOS_surface_created|GHOST_SystemOHOS::GHOST_SystemOHOS|GHOST_WindowOHOS::GHOST_WindowOHOS" | tee "$DIST/blender-symbols.txt"
+
+          echo "== DT_NEEDED + undefined symbol audit against packaged libs + OHOS sysroot stubs =="
+          python3 scripts/verify_so_symbols.py \
+            --so "$SO" \
+            --nm "$NM" --readelf "$READELF" \
+            --packaged-dir "$DIST/extract/libs/arm64-v8a" \
+            --sysroot-dir "$NDK_DIR/sysroot/usr/lib/aarch64-linux-ohos" \
+            --require-packaged libc++_shared.so \
+            --out-json "$DIST/so-symbol-audit.json" | tee "$DIST/so-symbol-audit.txt"
+
+          (cd "$DIST" && sha256sum "$HAP_ASSET" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+          HAP_SIZE=$(stat -c %s "$O")
+          HAP_SHA=$(cut -d' ' -f1 "$DIST/SHA256SUMS.txt")
+          cat > "$DIST/build-summary.md" <<EOF
+          # Blender for OpenHarmony — ${APP_VERSION_NAME} signed .hap
+
+          - Asset: \`${HAP_ASSET}\` (${HAP_SIZE} bytes, sha256 \`${HAP_SHA}\`)
+          - Bundle: \`${BUNDLE_NAME}\` versionName \`${APP_VERSION_NAME}\` versionCode \`${APP_VERSION_CODE}\`, min API 12 (OpenHarmony 5.0)
+          - Signed offline with public OpenHarmony debug materials via \`hap-sign-tool.jar\`; \`verify-app success\`.
+          - Built by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          ## Embedded native Blender code (aarch64-unknown-linux-ohos, musl, OHOS NDK Clang 15)
+
+          - Blender source: \`android\` branch commit \`${BLENDER_COMMIT}\` + \`patches/blender-android-ohos-ghost.patch\`
+          - Static archives linked into \`libs/arm64-v8a/libblender_harmony.so\`:
+            \`libbf_blenlib.a\`, \`libbf_intern_ghost.a\`, \`libbf_dna.a\`, \`libbf_intern_clog.a\`,
+            \`libbf_intern_guardedalloc.a\`, \`libbf_intern_memutil.a\` (+ \`libfmt.a\`, \`libz.a\`, \`libzstd.a\` from \`ohos-deps-v1\`)
+          - Packaged runtime libs: \`libblender_harmony.so\` (NAPI + GLES renderer + Blender code), \`libc++_shared.so\`.
+          - Blender functions exercised from ArkUI: \`blender::meshintersect::delaunay_2d_calc<double>\` (CDT of a jittered grid),
+            \`blender::noise::perlin\` / \`noise::perlin_fbm\` (terrain height field), \`BLI_convexhull_2d\`,
+            \`GHOST_ContextEGL::initializeDrawingContext\` / \`swapBufferRelease\` (window/EGL context from \`bf_intern_ghost\`),
+            \`GHOST_OHOS_surface_created/changed/destroyed\`, \`GHOST_OHOS_request_redraw\`, \`GHOST_OHOS_map_keycode\` (OHOS GHOST bridge).
+          - ArkUI UI: \`XComponent\` surface (touch orbit/pinch zoom), sliders for resolution/height/seed, Generate / Wireframe / Reset view buttons, FPS + GL renderer + mesh stats overlay.
+
+          ## Verification (all performed in CI on the published .hap)
+
+          ~~~text
+          $(cat "$DIST/symbol-stats.txt")
+          ~~~
+
+          ~~~text
+          $(cat "$DIST/so-symbol-audit.txt")
+          ~~~
+
+          See \`so-symbol-audit.txt\`, \`elf-verification.txt\`, \`blender-symbols.txt\`, \`hap-contents.txt\` in the workflow artifacts.
+
+          ## Scope and limits
+
+          - This embeds Blender's **core geometry/math libraries and the native OHOS GHOST backend**, not the full \`libblender\` application (no Python, no GPU/EEVEE, no full UI/event loop).
+          - The ArkUI app is a terrain viewport demo: a jittered 2D point set is triangulated with Blender's CDT, displaced with Blender's Perlin noise, rendered over the XComponent surface through GHOST's EGL context.
+          - Not tested on a physical OpenHarmony/HarmonyOS device; the public OpenHarmony debug signing profile is intended for OpenHarmony devices/emulators and is not accepted by commercial HarmonyOS NEXT retail devices.
+          EOF
+          cat "$DIST/build-summary.md"
+
+      - name: Upload unsigned + signed .hap and audit artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-ohos-hap-${{ env.APP_VERSION_NAME }}
+          path: |
+            ${{ github.workspace }}/harmony/entry/build/default/outputs/default/entry-default-unsigned.hap
+            ${{ github.workspace }}/dist/blender-ohos-5.3.0-alpha-arm64.hap
+            ${{ github.workspace }}/dist/SHA256SUMS.txt
+            ${{ github.workspace }}/dist/build-summary.md
+            ${{ github.workspace }}/dist/hap-contents.txt
+            ${{ github.workspace }}/dist/elf-verification.txt
+            ${{ github.workspace }}/dist/blender-symbols.txt
+            ${{ github.workspace }}/dist/so-symbol-audit.txt
+            ${{ github.workspace }}/dist/so-symbol-audit.json
+            ${{ github.workspace }}/dist/symbol-stats.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        if: inputs.publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag || 'v5.3.0-alpha-ohos-core1' }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/dist"
+          if ! gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              --title "Blender for OpenHarmony ${APP_VERSION_NAME} (signed .hap, API 12 arm64)" \
+              --notes "Signed OpenHarmony .hap embedding cross-compiled Blender code from commit ${BLENDER_COMMIT} (bf_blenlib, bf_dna, bf_intern_ghost, bf_intern_clog, bf_intern_guardedalloc, bf_intern_memutil) driven from ArkUI via NAPI + GHOST_ContextEGL. Built by run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. See build-summary.md. Not tested on a physical device."
+          fi
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber \
+            "$HAP_ASSET" SHA256SUMS.txt build-summary.md hap-contents.txt elf-verification.txt \
+            blender-symbols.txt so-symbol-audit.txt so-symbol-audit.json symbol-stats.txt
+          gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json url,assets \
+            --jq '{url, assets:[.assets[]|{name,size,digest}]}'

@@ -1,0 +1,10 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "blender-harmonyos",
+  "version": "5.3.0-alpha",
+  "description": "Blender on OpenHarmony (OHOS) — native GHOST backend + BLI mesh kernel in ArkUI",
+  "main": "",
+  "author": "tzhazuma",
+  "license": "GPL-2.0-or-later",
+  "dependencies": {}
+}

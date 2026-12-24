@@ -1,0 +1,12 @@
+harmony/.hvigor/
+harmony/oh_modules/
+harmony/local.properties
+harmony/entry/build/
+harmony/entry/.preview/
+harmony/entry/oh_modules/
+harmony/entry/libs/
+harmony/entry/src/main/cpp/prebuilt/
+harmony/entry/src/main/cpp/paths.cmake
+harmony/entry/src/main/cpp/.cxx/
+harmony/build/
+dist/

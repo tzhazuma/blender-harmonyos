@@ -1,0 +1,4 @@
+# Copy to paths.cmake (or let the build workflow generate it) and adjust paths.
+set(BLENDER_SRC "/home/azuma/harmonyos/work/blender-src")
+set(BLENDER_LIBS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/prebuilt")
+set(BLENDER_DEPS_DIR "/home/azuma/harmonyos/work/ohos-deps/prefix")
