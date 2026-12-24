@@ -186,3 +186,37 @@ Honest scope boundaries — none of these are claimed as working:
 7. Wire Blender's `BLI_system_backend` / `GHOST_ISystem` startup under the
    NAPI worker or main thread as appropriate, and handle lifecycle
    (background/foreground surface destroy/recreate).
+
+
+## 5. CI verification (GitHub Actions, ubuntu-latest, 2026-12-24)
+
+- `build-deps.yml` run <https://github.com/tzhazuma/blender-harmonyos/actions/runs/51521971754>
+  — **success**. Published release <https://github.com/tzhazuma/blender-harmonyos/releases/tag/ohos-deps-v1>:
+  - `blender-ohos-musl-deps-v1.tar.xz` 4,929,852 bytes, sha256
+    `9d2e5d63b15acec2cc841ff39729cb44cc107e7a4d082a7853679a6cc09aa6cc`
+  - `SHA256SUMS.txt`, `MANIFEST.tsv` (302,493 bytes), `elf-verification.txt`
+    (1,176 bytes; every checked member `OK`), `elf-verification.tsv`.
+- `build-blender-ohos.yml` run <https://github.com/tzhazuma/blender-harmonyos/actions/runs/51522654180>
+  — **success**. All steps green: SDK setup, host dev packages + ccache,
+  deps release asset fetch + `sha256sum -c`, Blender tarball fetch, patch apply
+  (`patch -p1`), OHOS configure, host tools, `bf_blenlib` + `bf_intern_ghost`,
+  NAPI glue compile, ELF verification, packaging, release publish.
+  Published release <https://github.com/tzhazuma/blender-harmonyos/releases/tag/ohos-core-v1>:
+  - `blender-ohos-core-v1.tar.xz` 840,600 bytes, sha256
+    `8dd9dc4a0487e57af5ae9eb6f67aeca41975ab4a941ccd8885c79c4e2201b9d5`
+    (contains `lib/libbf_blenlib.a`, `lib/libbf_intern_ghost.a`,
+    `lib/libbf_dna.a`, `GHOST_OHOS_NAPI.o`, `dist/elf-verification.*`,
+    `dist/build-summary.txt`)
+  - `build-summary.txt` 4,800 bytes, sha256
+    `2440174216dfb44f067efb9738a7a6f32fd946bbfdc78ad82e9cd50dde340ae3`
+  - `elf-verification.tsv` 142 bytes, sha256
+    `0772444143e0b1b6ef5b39783e12c16bf3fee44bc481dd8520cdb34ec74d8c48`
+    (4 rows: `GHOST_OHOS_NAPI.o` 1, `libbf_blenlib.a` 139, `libbf_dna.a` 5,
+    `libbf_intern_ghost.a` 19 — all `OK`)
+  - `SHA256SUMS.txt` 265 bytes, sha256
+    `1a4ed1b42f39fe86893b985f8bc78c141120783ffe884056e9349f0548850b52`
+  - CI build summary: total `.o` 1,507; `libbf_blenlib.a` 4,345,752 bytes
+    (139 objects), `libbf_intern_ghost.a` 352,278 bytes (19 objects),
+    `libbf_dna.a` 461,870 bytes (5 objects), `GHOST_OHOS_NAPI.o` 7,496 bytes.
+- Workflow artifacts are retained for 90 days under each run (`blender-ohos-musl-deps-v1`,
+  `blender-ohos-core-libs`).
